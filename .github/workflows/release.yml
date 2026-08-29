@@ -1,16 +1,16 @@
-name: Release and Publish
+name: CI & Build Release
 
 on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
   release:
     types: [published]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  packages: write
-
 jobs:
-  build-and-publish:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -32,17 +32,8 @@ jobs:
       - name: Build JARs
         run: ./gradlew build
 
-      - name: Publish to GitHub Packages
-        env:
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./gradlew publishMavenJavaPublicationToGitHubPackagesRepository
-
-      - name: Publish to Maven Central (if configured)
-        if: env.OSSRH_USERNAME != ''
-        env:
-          OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
-          OSSRH_PASSWORD: ${{ secrets.OSSRH_PASSWORD }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: ./gradlew publishMavenJavaPublicationToSonatypeRepository
+      - name: Upload JAR Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nylon-pay-sdk-jars
+          path: build/libs/*.jar
