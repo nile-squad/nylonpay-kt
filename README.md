@@ -7,15 +7,15 @@ Production-grade, zero-dependency Kotlin/Java SDK for the [Nylon Pay](https://ny
 
 ## Features
 
-- 📱 **Collect Payments** — Mobile money collections in UGX (MTN / Airtel)
-- 💸 **Payouts & Withdrawals** — Mobile money disbursement / transfer to customer numbers
-- 🔍 **Transaction Lookup & Real-time Status** — Query payments by reference ID
-- 📞 **Phone Verification** — Validate mobile money registered phone numbers
-- 🔐 **Webhook Verification** — HMAC-SHA256 signature check + delivery ID idempotency + timestamp replay protection
-- ✍️ **Deterministic Request Signing** — Canonical JSON ordering + HMAC-SHA256 headers (`x-nylon-key`, `x-nylon-nonce`, `x-nylon-timestamp`, `x-nylon-signature`)
-- 🛡️ **Response Integrity** — Validates server `_responseSignature` automatically
-- 🔄 **Smart Retries** — Automatic exponential backoff + jitter for transient network/server glitches
-- 📦 **Zero External Dependencies** — Uses only Java 11+ standard library (`java.net.http`, `javax.crypto`, `java.time`)
+- **Collect Payments** — Mobile money collections in UGX (MTN / Airtel)
+- **Payouts & Withdrawals** — Mobile money disbursement / transfer to customer numbers
+- **Transaction Lookup & Real-time Status** — Query payments by reference ID
+- **Phone Verification** — Validate mobile money registered phone numbers
+- **Webhook Verification** — HMAC-SHA256 signature check + delivery ID idempotency + timestamp replay protection
+- **Deterministic Request Signing** — Canonical JSON ordering + HMAC-SHA256 headers (`x-nylon-key`, `x-nylon-nonce`, `x-nylon-timestamp`, `x-nylon-signature`)
+- **Response Integrity** — Validates server `_responseSignature` automatically
+- **Smart Retries** — Automatic exponential backoff + jitter for transient network/server glitches
+- **Zero External Dependencies** — Uses only Java 11+ standard library (`java.net.http`, `javax.crypto`, `java.time`)
 
 ---
 
@@ -31,7 +31,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.Carthigan-Open-Source:nylon-pay-sdk:1.0.0")
+    implementation("com.github.Carthigan-Open-Source:nylon-pay-sdk:v1.0.0")
 }
 ```
 
@@ -43,7 +43,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.github.Carthigan-Open-Source:nylon-pay-sdk:1.0.0'
+    implementation 'com.github.Carthigan-Open-Source:nylon-pay-sdk:v1.0.0'
 }
 ```
 
@@ -59,7 +59,7 @@ dependencies {
 <dependency>
     <groupId>com.github.Carthigan-Open-Source</groupId>
     <artifactId>nylon-pay-sdk</artifactId>
-    <version>1.0.0</version>
+    <version>v1.0.0</version>
 </dependency>
 ```
 
