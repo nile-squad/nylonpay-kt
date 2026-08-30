@@ -4,7 +4,7 @@ plugins {
     `maven-publish`
 }
 
-group = "com.github.Carthigan-Open-Source"
+group = "com.github.nile-squad"
 version = "1.0.0"
 
 java {
@@ -37,14 +37,14 @@ publishing {
     publications {
         create<MavenPublication>("mavenJava") {
             from(components["java"])
-            groupId = "com.github.Carthigan-Open-Source"
-            artifactId = "nylon-pay-sdk"
+            groupId = "com.github.nile-squad"
+            artifactId = "nylonpay-kt"
             version = "1.0.0"
 
             pom {
-                name.set("Nylon Pay Kotlin SDK")
-                description.set("Production-grade Kotlin/Java SDK for the Nylon Pay payment API (Uganda mobile money)")
-                url.set("https://github.com/Carthigan-Open-Source/nylon-pay-sdk")
+                name.set("NylonPay Kotlin & Java SDK")
+                description.set("Official Kotlin & Java SDK for the Nylon Pay payment API (Uganda mobile money)")
+                url.set("https://github.com/nile-squad/nylonpay-kt")
                 licenses {
                     license {
                         name.set("MIT License")
@@ -53,15 +53,15 @@ publishing {
                 }
                 developers {
                     developer {
-                        id.set("carthigan")
-                        name.set("Carthigan Open Source")
-                        email.set("dev@kacinema.app")
+                        id.set("nile-squad")
+                        name.set("Nile Squad")
+                        email.set("dev@nilesquad.com")
                     }
                 }
                 scm {
-                    connection.set("scm:git:git://github.com/Carthigan-Open-Source/nylon-pay-sdk.git")
-                    developerConnection.set("scm:git:ssh://github.com:Carthigan-Open-Source/nylon-pay-sdk.git")
-                    url.set("https://github.com/Carthigan-Open-Source/nylon-pay-sdk")
+                    connection.set("scm:git:git://github.com/nile-squad/nylonpay-kt.git")
+                    developerConnection.set("scm:git:ssh://github.com:nile-squad/nylonpay-kt.git")
+                    url.set("https://github.com/nile-squad/nylonpay-kt")
                 }
             }
         }

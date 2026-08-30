@@ -1,9 +1,9 @@
-# Nylon Pay Kotlin & Java SDK
+# NylonPay Kotlin & Java SDK
 
-[![JitPack](https://jitpack.io/v/Carthigan-Open-Source/nylon-pay-sdk.svg)](https://jitpack.io/#Carthigan-Open-Source/nylon-pay-sdk)
+[![JitPack](https://jitpack.io/v/nile-squad/nylonpay-kt.svg)](https://jitpack.io/#nile-squad/nylonpay-kt)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Production-grade, zero-dependency Kotlin/Java SDK for the [Nylon Pay](https://nylonpay.nilesquad.com) mobile money payment API (Uganda mobile money: MTN MoMo & Airtel Money).
+Official Kotlin & Java SDK for the [Nylon Pay](https://nylonpay.nilesquad.com) mobile money payment API (Uganda mobile money: MTN MoMo & Airtel Money).
 
 ## Features
 
@@ -31,7 +31,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.Carthigan-Open-Source:nylon-pay-sdk:v1.0.0")
+    implementation("com.github.nile-squad:nylonpay-kt:1.0.0")
 }
 ```
 
@@ -43,7 +43,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.github.Carthigan-Open-Source:nylon-pay-sdk:v1.0.0'
+    implementation 'com.github.nile-squad:nylonpay-kt:1.0.0'
 }
 ```
 
@@ -57,9 +57,9 @@ dependencies {
 </repositories>
 
 <dependency>
-    <groupId>com.github.Carthigan-Open-Source</groupId>
-    <artifactId>nylon-pay-sdk</artifactId>
-    <version>v1.0.0</version>
+    <groupId>com.github.nile-squad</groupId>
+    <artifactId>nylonpay-kt</artifactId>
+    <version>1.0.0</version>
 </dependency>
 ```
 
@@ -80,7 +80,7 @@ val payment = client.collectPayment(
     amount = 500,
     phoneNumber = "0700000000", // Automatically normalized to 256700000000
     customerName = "John Doe",
-    description = "KaCinema Subscription",
+    description = "Subscription Payment",
 )
 
 println("Status: ${payment.status}")       // "pending" / "successful"
@@ -95,7 +95,7 @@ val payout = client.makePayout(
     amount = 5000,
     phoneNumber = "0770000000",
     accountHolderName = "Jane Doe",
-    description = "Referral Reward",
+    description = "Reward Payout",
 )
 println("Payout Reference: ${payout.reference}")
 ```
@@ -216,4 +216,4 @@ try {
 
 ## License
 
-MIT License. Copyright (c) 2026 Carthigan Open Source.
+MIT License. Copyright (c) 2026 Nile Squad.
