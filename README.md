@@ -1,6 +1,6 @@
-# NylonPay Kotlin & Java SDK
+# Nylon Pay Kotlin & Java SDK
 
-[![JitPack](https://jitpack.io/v/nile-squad/nylonpay-kt.svg)](https://jitpack.io/#nile-squad/nylonpay-kt)
+[![JitPack](https://jitpack.io/v/nile-squad/nylon-pay-sdk.svg)](https://jitpack.io/#nile-squad/nylon-pay-sdk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Official Kotlin & Java SDK for the [Nylon Pay](https://nylonpay.nilesquad.com) mobile money payment API (Uganda mobile money: MTN MoMo & Airtel Money).
@@ -31,7 +31,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.nile-squad:nylonpay-kt:1.0.0")
+    implementation("com.github.nile-squad:nylon-pay-sdk:1.0.0")
 }
 ```
 
@@ -43,7 +43,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.github.nile-squad:nylonpay-kt:1.0.0'
+    implementation 'com.github.nile-squad:nylon-pay-sdk:1.0.0'
 }
 ```
 
@@ -58,7 +58,7 @@ dependencies {
 
 <dependency>
     <groupId>com.github.nile-squad</groupId>
-    <artifactId>nylonpay-kt</artifactId>
+    <artifactId>nylon-pay-sdk</artifactId>
     <version>1.0.0</version>
 </dependency>
 ```

@@ -38,13 +38,13 @@ publishing {
         create<MavenPublication>("mavenJava") {
             from(components["java"])
             groupId = "com.github.nile-squad"
-            artifactId = "nylonpay-kt"
+            artifactId = "nylon-pay-sdk"
             version = "1.0.0"
 
             pom {
-                name.set("NylonPay Kotlin & Java SDK")
+                name.set("Nylon Pay Kotlin & Java SDK")
                 description.set("Official Kotlin & Java SDK for the Nylon Pay payment API (Uganda mobile money)")
-                url.set("https://github.com/nile-squad/nylonpay-kt")
+                url.set("https://github.com/nile-squad/nylon-pay-sdk")
                 licenses {
                     license {
                         name.set("MIT License")
@@ -59,9 +59,9 @@ publishing {
                     }
                 }
                 scm {
-                    connection.set("scm:git:git://github.com/nile-squad/nylonpay-kt.git")
-                    developerConnection.set("scm:git:ssh://github.com:nile-squad/nylonpay-kt.git")
-                    url.set("https://github.com/nile-squad/nylonpay-kt")
+                    connection.set("scm:git:git://github.com/nile-squad/nylon-pay-sdk.git")
+                    developerConnection.set("scm:git:ssh://github.com:nile-squad/nylon-pay-sdk.git")
+                    url.set("https://github.com/nile-squad/nylon-pay-sdk")
                 }
             }
         }
