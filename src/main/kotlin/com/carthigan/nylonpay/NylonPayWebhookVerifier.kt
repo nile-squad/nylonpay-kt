@@ -40,7 +40,7 @@ class NylonPayWebhookVerifier(
         }
 
         val expected = NylonPayClient.createWebhookSignature(rawBody, webhookSecret)
-        if (!constantTimeEquals(expected, trimmedSig)) {
+        if (!NylonPayClient.constantTimeEquals(expected, trimmedSig)) {
             return VerificationResult(valid = false, deliveryId = null, error = "Invalid signature")
         }
 
@@ -97,15 +97,6 @@ class NylonPayWebhookVerifier(
             }
         }
         return null
-    }
-
-    private fun constantTimeEquals(a: String, b: String): Boolean {
-        if (a.length != b.length) return false
-        var result = 0
-        for (i in a.indices) {
-            result = result or (a[i].code xor b[i].code)
-        }
-        return result == 0
     }
 
     companion object {

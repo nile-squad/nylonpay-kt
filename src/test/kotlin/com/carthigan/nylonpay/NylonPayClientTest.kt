@@ -228,4 +228,21 @@ class NylonPayClientTest {
             client.getTransaction(reference = "", id = "")
         }
     }
+
+    @Test
+    fun `listTransactions validates limit and offset ranges`() {
+        val client = NylonPayClient("npk_test", "nps_test")
+
+        assertThrows<IllegalArgumentException> {
+            client.listTransactions(limit = 0)
+        }
+
+        assertThrows<IllegalArgumentException> {
+            client.listTransactions(limit = 101)
+        }
+
+        assertThrows<IllegalArgumentException> {
+            client.listTransactions(offset = -1)
+        }
+    }
 }

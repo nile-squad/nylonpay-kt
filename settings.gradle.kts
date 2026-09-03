@@ -1,1 +1,1 @@
-rootProject.name = "nylon-pay-sdk"
+rootProject.name = "nylonpay-kt"

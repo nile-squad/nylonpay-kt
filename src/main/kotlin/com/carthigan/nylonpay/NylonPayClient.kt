@@ -63,6 +63,7 @@ class NylonPayClient(
      * @param tags Optional merchant-defined tags for categorizing the transaction (max 10)
      * @return [PaymentResponse] with status, reference ID, and API message
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun collectPayment(
         amount: Number,
         phoneNumber: String,
@@ -76,54 +77,10 @@ class NylonPayClient(
         metadata: Map<String, String>? = null,
         tags: List<String>? = null,
     ): PaymentResponse {
-        val amountInt = amount.toInt()
-        if (currency == "UGX") {
-            require(amountInt >= 500) { "Collection amount must be at least 500 UGX" }
-        } else {
-            require(amountInt > 0) { "amount must be a positive integer" }
-        }
-        require(phoneNumber.isNotBlank()) { "Customer phone number is required" }
-        require(customerName.isNotBlank()) { "Customer name is required" }
-        require(description.isNotBlank()) { "Description is required" }
-        if (method == "bank") {
-            require(bank != null) { "bank details are required when method is \"bank\"" }
-        }
-
-        val normalizedPhone = normalizePhone(phoneNumber)
-        require(isValidPhoneFormat(normalizedPhone)) { "Invalid phone number format: $phoneNumber" }
-
-        val finalReference = resolveReference(reference)
-        val normTags = normalizeTags(tags)
-
-        val customerMap = linkedMapOf<String, Any>(
-            "name" to customerName,
-            "phoneNumber" to normalizedPhone,
+        val (finalReference, operationPayload) = buildCollectPayload(
+            amount, phoneNumber, reference, customerName, customerEmail,
+            description, currency, method, bank, metadata, tags,
         )
-        if (!customerEmail.isNullOrBlank()) {
-            customerMap["email"] = customerEmail
-        }
-
-        val operationPayload = linkedMapOf<String, Any>(
-            "amount" to amountInt,
-            "currency" to currency,
-            "customer" to customerMap,
-            "description" to description,
-            "method" to method,
-            "reference" to finalReference,
-            "_fingerprint" to fingerprint,
-        )
-        if (bank != null) {
-            operationPayload["bank"] = linkedMapOf(
-                "accountNumber" to bank.accountNumber,
-                "bankName" to bank.bankName,
-            )
-        }
-        if (!metadata.isNullOrEmpty()) {
-            operationPayload["metadata"] = metadata
-        }
-        if (!normTags.isNullOrEmpty()) {
-            operationPayload["tags"] = normTags
-        }
 
         val data = executeAction(ACTION_COLLECT_PAYMENT, operationPayload)
         val status = data["status"] as? String ?: "pending"
@@ -146,6 +103,7 @@ class NylonPayClient(
      *
      * @return [TransactionStatus] with the final resolved transaction state
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun collectPaymentAndResolve(
         amount: Number,
         phoneNumber: String,
@@ -160,54 +118,10 @@ class NylonPayClient(
         tags: List<String>? = null,
         pollDuration: Duration? = maxPollDuration,
     ): TransactionStatus {
-        val amountInt = amount.toInt()
-        if (currency == "UGX") {
-            require(amountInt >= 500) { "Collection amount must be at least 500 UGX" }
-        } else {
-            require(amountInt > 0) { "amount must be a positive integer" }
-        }
-        require(phoneNumber.isNotBlank()) { "Customer phone number is required" }
-        require(customerName.isNotBlank()) { "Customer name is required" }
-        require(description.isNotBlank()) { "Description is required" }
-        if (method == "bank") {
-            require(bank != null) { "bank details are required when method is \"bank\"" }
-        }
-
-        val normalizedPhone = normalizePhone(phoneNumber)
-        require(isValidPhoneFormat(normalizedPhone)) { "Invalid phone number format: $phoneNumber" }
-
-        val finalReference = resolveReference(reference)
-        val normTags = normalizeTags(tags)
-
-        val customerMap = linkedMapOf<String, Any>(
-            "name" to customerName,
-            "phoneNumber" to normalizedPhone,
+        val (finalReference, operationPayload) = buildCollectPayload(
+            amount, phoneNumber, reference, customerName, customerEmail,
+            description, currency, method, bank, metadata, tags,
         )
-        if (!customerEmail.isNullOrBlank()) {
-            customerMap["email"] = customerEmail
-        }
-
-        val operationPayload = linkedMapOf<String, Any>(
-            "amount" to amountInt,
-            "currency" to currency,
-            "customer" to customerMap,
-            "description" to description,
-            "method" to method,
-            "reference" to finalReference,
-            "_fingerprint" to fingerprint,
-        )
-        if (bank != null) {
-            operationPayload["bank"] = linkedMapOf(
-                "accountNumber" to bank.accountNumber,
-                "bankName" to bank.bankName,
-            )
-        }
-        if (!metadata.isNullOrEmpty()) {
-            operationPayload["metadata"] = metadata
-        }
-        if (!normTags.isNullOrEmpty()) {
-            operationPayload["tags"] = normTags
-        }
 
         val data = executeAction(ACTION_COLLECT_PAYMENT_AND_RESOLVE, operationPayload)
         val status = data["status"] as? String ?: "pending"
@@ -225,6 +139,7 @@ class NylonPayClient(
      * @param reference Transaction reference UUID
      * @return [TransactionStatus] with current payment status
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun getStatus(reference: String): TransactionStatus {
         require(reference.isNotBlank()) { "Transaction reference is required" }
 
@@ -244,6 +159,7 @@ class NylonPayClient(
      * @param id Transaction ID (optional if reference provided)
      * @return [TransactionStatus] with complete details
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun getTransaction(reference: String? = null, id: String? = null): TransactionStatus {
         require(!reference.isNullOrBlank() || !id.isNullOrBlank()) { "Transaction reference or id is required" }
 
@@ -267,6 +183,7 @@ class NylonPayClient(
      * @param phoneNumber Phone number to verify
      * @return [PhoneVerification] result
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun verifyPhone(phoneNumber: String): PhoneVerification {
         require(phoneNumber.isNotBlank()) { "Phone number is required" }
         val normalized = normalizePhone(phoneNumber)
@@ -290,7 +207,11 @@ class NylonPayClient(
                 message = msg,
             )
         } catch (ex: NylonPayException) {
-            PhoneVerification(valid = false, phoneNumber = normalized, message = ex.message)
+            if (ex.category == "validation") {
+                PhoneVerification(valid = false, phoneNumber = normalized, message = ex.message)
+            } else {
+                throw ex
+            }
         }
     }
 
@@ -308,6 +229,7 @@ class NylonPayClient(
      * @param tags Custom tags list (max 10)
      * @return [PayoutResponse]
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun makePayout(
         amount: Number,
         phoneNumber: String,
@@ -319,51 +241,10 @@ class NylonPayClient(
         metadata: Map<String, String>? = null,
         tags: List<String>? = null,
     ): PayoutResponse {
-        val amountInt = amount.toInt()
-        if (currency == "UGX") {
-            require(amountInt >= 5000) { "Payout amount must be at least 5000 UGX" }
-        } else {
-            require(amountInt > 0) { "amount must be a positive integer" }
-        }
-        require(phoneNumber.isNotBlank()) { "Phone number is required" }
-        require(accountHolderName.isNotBlank()) { "Account holder name is required" }
-
-        val normalizedPhone = normalizePhone(phoneNumber)
-        require(isValidPhoneFormat(normalizedPhone)) { "Invalid phone number format: $phoneNumber" }
-
-        val finalReference = resolveReference(reference)
-        val normTags = normalizeTags(tags)
-
-        val destMap = linkedMapOf<String, Any>(
-            "accountHolderName" to (destination?.accountHolderName ?: accountHolderName),
-            "accountNumber" to (destination?.accountNumber ?: normalizedPhone),
+        val (finalReference, operationPayload) = buildPayoutPayload(
+            amount, phoneNumber, accountHolderName, destination,
+            reference, description, currency, metadata, tags,
         )
-        if (destination?.bankName != null) {
-            destMap["bankName"] = destination.bankName
-        }
-        if (destination?.phone != null) {
-            destMap["phone"] = normalizePhone(destination.phone)
-        }
-
-        val operationPayload = linkedMapOf<String, Any>(
-            "amount" to amountInt,
-            "currency" to currency,
-            "customer" to linkedMapOf(
-                "name" to accountHolderName,
-                "phoneNumber" to normalizedPhone,
-            ),
-            "destination" to destMap,
-            "description" to description,
-            "method" to if (destination?.bankName != null) "bank" else "mobileMoney",
-            "reference" to finalReference,
-            "_fingerprint" to fingerprint,
-        )
-        if (!metadata.isNullOrEmpty()) {
-            operationPayload["metadata"] = metadata
-        }
-        if (!normTags.isNullOrEmpty()) {
-            operationPayload["tags"] = normTags
-        }
 
         val data = executeAction(ACTION_MAKE_PAYOUT, operationPayload)
         val status = data["status"] as? String ?: "pending"
@@ -384,6 +265,7 @@ class NylonPayClient(
      * Initiate a payout and block until terminal state ("successful", "failed", "cancelled").
      * Non-terminal review holds ("on_hold") continue polling until final resolution.
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun makePayoutAndResolve(
         amount: Number,
         phoneNumber: String,
@@ -396,51 +278,10 @@ class NylonPayClient(
         tags: List<String>? = null,
         pollDuration: Duration? = maxPollDuration,
     ): TransactionStatus {
-        val amountInt = amount.toInt()
-        if (currency == "UGX") {
-            require(amountInt >= 5000) { "Payout amount must be at least 5000 UGX" }
-        } else {
-            require(amountInt > 0) { "amount must be a positive integer" }
-        }
-        require(phoneNumber.isNotBlank()) { "Phone number is required" }
-        require(accountHolderName.isNotBlank()) { "Account holder name is required" }
-
-        val normalizedPhone = normalizePhone(phoneNumber)
-        require(isValidPhoneFormat(normalizedPhone)) { "Invalid phone number format: $phoneNumber" }
-
-        val finalReference = resolveReference(reference)
-        val normTags = normalizeTags(tags)
-
-        val destMap = linkedMapOf<String, Any>(
-            "accountHolderName" to (destination?.accountHolderName ?: accountHolderName),
-            "accountNumber" to (destination?.accountNumber ?: normalizedPhone),
+        val (finalReference, operationPayload) = buildPayoutPayload(
+            amount, phoneNumber, accountHolderName, destination,
+            reference, description, currency, metadata, tags,
         )
-        if (destination?.bankName != null) {
-            destMap["bankName"] = destination.bankName
-        }
-        if (destination?.phone != null) {
-            destMap["phone"] = normalizePhone(destination.phone)
-        }
-
-        val operationPayload = linkedMapOf<String, Any>(
-            "amount" to amountInt,
-            "currency" to currency,
-            "customer" to linkedMapOf(
-                "name" to accountHolderName,
-                "phoneNumber" to normalizedPhone,
-            ),
-            "destination" to destMap,
-            "description" to description,
-            "method" to if (destination?.bankName != null) "bank" else "mobileMoney",
-            "reference" to finalReference,
-            "_fingerprint" to fingerprint,
-        )
-        if (!metadata.isNullOrEmpty()) {
-            operationPayload["metadata"] = metadata
-        }
-        if (!normTags.isNullOrEmpty()) {
-            operationPayload["tags"] = normTags
-        }
 
         val data = executeAction(ACTION_MAKE_PAYOUT_AND_RESOLVE, operationPayload)
         val status = data["status"] as? String ?: "pending"
@@ -455,6 +296,7 @@ class NylonPayClient(
     /**
      * Create a hosted payment invoice link (allows card and mobile money payments).
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun createInvoice(
         amount: Number,
         customerEmail: String,
@@ -531,6 +373,7 @@ class NylonPayClient(
     /**
      * List transactions with optional tag, status, and pagination filters.
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun listTransactions(
         tags: List<String>? = null,
         status: String? = null,
@@ -540,6 +383,8 @@ class NylonPayClient(
         createdAfter: String? = null,
         createdBefore: String? = null,
     ): ListTransactionsResponse {
+        if (limit != null) require(limit in 1..100) { "limit must be between 1 and 100" }
+        if (offset != null) require(offset >= 0) { "offset must be a non-negative integer" }
         val normTags = normalizeTags(tags)
         val payload = linkedMapOf<String, Any>(
             "_fingerprint" to fingerprint,
@@ -590,6 +435,7 @@ class NylonPayClient(
     /**
      * List transactions carrying a specific tag.
      */
+    @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun getTransactionsByTag(tag: String, limit: Int? = null, offset: Int? = null): ListTransactionsResponse {
         return listTransactions(tags = listOf(tag), limit = limit, offset = offset)
     }
@@ -607,6 +453,131 @@ class NylonPayClient(
         maxTimestampAgeSeconds: Long = 300L,
     ): VerificationResult {
         return NylonPayWebhookVerifier(apiSecret, maxTimestampAgeSeconds).verify(rawBody, signature)
+    }
+
+    private fun buildCollectPayload(
+        amount: Number,
+        phoneNumber: String,
+        reference: String?,
+        customerName: String,
+        customerEmail: String?,
+        description: String,
+        currency: String,
+        method: String,
+        bank: BankDetails?,
+        metadata: Map<String, String>?,
+        tags: List<String>?,
+    ): Pair<String, Map<String, Any>> {
+        val amountInt = amount.toInt()
+        if (currency == "UGX") {
+            require(amountInt >= 500) { "Collection amount must be at least 500 UGX" }
+        } else {
+            require(amountInt > 0) { "amount must be a positive integer" }
+        }
+        require(phoneNumber.isNotBlank()) { "Customer phone number is required" }
+        require(customerName.isNotBlank()) { "Customer name is required" }
+        require(description.isNotBlank()) { "Description is required" }
+        if (method == "bank") {
+            require(bank != null) { "bank details are required when method is \"bank\"" }
+        }
+
+        val normalizedPhone = normalizePhone(phoneNumber)
+        require(isValidPhoneFormat(normalizedPhone)) { "Invalid phone number format: $phoneNumber" }
+
+        val finalReference = resolveReference(reference)
+        val normTags = normalizeTags(tags)
+
+        val customerMap = linkedMapOf<String, Any>(
+            "name" to customerName,
+            "phoneNumber" to normalizedPhone,
+        )
+        if (!customerEmail.isNullOrBlank()) {
+            customerMap["email"] = customerEmail
+        }
+
+        val operationPayload = linkedMapOf<String, Any>(
+            "amount" to amountInt,
+            "currency" to currency,
+            "customer" to customerMap,
+            "description" to description,
+            "method" to method,
+            "reference" to finalReference,
+            "_fingerprint" to fingerprint,
+        )
+        if (bank != null) {
+            operationPayload["bank"] = linkedMapOf(
+                "accountNumber" to bank.accountNumber,
+                "bankName" to bank.bankName,
+            )
+        }
+        if (!metadata.isNullOrEmpty()) {
+            operationPayload["metadata"] = metadata
+        }
+        if (!normTags.isNullOrEmpty()) {
+            operationPayload["tags"] = normTags
+        }
+
+        return finalReference to operationPayload
+    }
+
+    private fun buildPayoutPayload(
+        amount: Number,
+        phoneNumber: String,
+        accountHolderName: String,
+        destination: Destination?,
+        reference: String?,
+        description: String,
+        currency: String,
+        metadata: Map<String, String>?,
+        tags: List<String>?,
+    ): Pair<String, Map<String, Any>> {
+        val amountInt = amount.toInt()
+        if (currency == "UGX") {
+            require(amountInt >= 5000) { "Payout amount must be at least 5000 UGX" }
+        } else {
+            require(amountInt > 0) { "amount must be a positive integer" }
+        }
+        require(phoneNumber.isNotBlank()) { "Phone number is required" }
+        require(accountHolderName.isNotBlank()) { "Account holder name is required" }
+
+        val normalizedPhone = normalizePhone(phoneNumber)
+        require(isValidPhoneFormat(normalizedPhone)) { "Invalid phone number format: $phoneNumber" }
+
+        val finalReference = resolveReference(reference)
+        val normTags = normalizeTags(tags)
+
+        val destMap = linkedMapOf<String, Any>(
+            "accountHolderName" to (destination?.accountHolderName ?: accountHolderName),
+            "accountNumber" to (destination?.accountNumber ?: normalizedPhone),
+        )
+        if (destination?.bankName != null) {
+            destMap["bankName"] = destination.bankName
+        }
+        if (destination?.phone != null) {
+            destMap["phone"] = normalizePhone(destination.phone)
+        }
+
+        val operationPayload = linkedMapOf<String, Any>(
+            "amount" to amountInt,
+            "currency" to currency,
+            "customer" to linkedMapOf(
+                "name" to accountHolderName,
+                "phoneNumber" to normalizedPhone,
+            ),
+            "destination" to destMap,
+            "description" to description,
+            "method" to if (destination?.bankName != null) "bank" else "mobileMoney",
+            "reference" to finalReference,
+            "_fingerprint" to fingerprint,
+        )
+        if (!metadata.isNullOrEmpty()) {
+            operationPayload["metadata"] = metadata
+        }
+        if (!normTags.isNullOrEmpty()) {
+            operationPayload["tags"] = normTags
+        }
+
+        return finalReference to operationPayload
     }
 
     private fun pollUntilTerminal(reference: String, maxDuration: Duration?): TransactionStatus {
