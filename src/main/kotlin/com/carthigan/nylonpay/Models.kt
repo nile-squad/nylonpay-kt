@@ -10,6 +10,8 @@ data class PaymentResponse(
     val reference: String,
     /** Human-readable message from Nylon Pay */
     val message: String? = null,
+    /** Present and true if this payment replayed an existing transaction with the same reference */
+    val duplicate: Boolean? = null,
     /** Raw response data from the API */
     val data: Map<String, Any?> = emptyMap(),
 )
@@ -18,14 +20,93 @@ data class PaymentResponse(
  * Response from a payout (withdrawal / disbursement) request.
  */
 data class PayoutResponse(
-    /** Payout status: "pending", "successful", "failed", "processing" */
+    /** Payout status: "pending", "successful", "failed", "processing", "on_hold" */
     val status: String,
     /** Nylon Pay reference ID (UUID) */
     val reference: String,
     /** Human-readable message from Nylon Pay */
     val message: String? = null,
+    /** Present and true if this payout replayed an existing transaction with the same reference */
+    val duplicate: Boolean? = null,
     /** Raw response data from the API */
     val data: Map<String, Any?> = emptyMap(),
+)
+
+/**
+ * Bank account details required when payment method is "bank".
+ */
+data class BankDetails(
+    val accountNumber: String,
+    val bankName: String,
+)
+
+/**
+ * Payout destination account details.
+ */
+data class Destination(
+    val accountHolderName: String,
+    val accountNumber: String,
+    val bankName: String? = null,
+    val phone: String? = null,
+)
+
+/**
+ * Line item for a hosted invoice.
+ */
+data class InvoiceItem(
+    val name: String,
+    val quantity: Int,
+    /** Unit price in the smallest currency unit (e.g. UGX shillings). */
+    val unitPrice: Long,
+)
+
+/**
+ * Response from creating a hosted invoice.
+ */
+data class InvoiceResponse(
+    /** Invoice UUID */
+    val id: String,
+    /** Human-readable invoice number */
+    val invoiceNumber: String,
+    /** Direct hosted payment URL to share with the customer */
+    val paymentLink: String,
+    /** Amount formatted as string */
+    val amount: String,
+    /** Currency code */
+    val currency: String,
+    /** Invoice status: "issued", "paid", etc. */
+    val status: String,
+    /** Raw response data from the API */
+    val rawData: Map<String, Any?> = emptyMap(),
+)
+
+/**
+ * Summary record for transactions in list responses.
+ */
+data class TransactionSummary(
+    val id: String,
+    val reference: String,
+    val amount: Long? = null,
+    val currency: String? = null,
+    val status: String,
+    val type: String? = null,
+    val method: String? = null,
+    val mode: String? = null,
+    val tags: List<String> = emptyList(),
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+/**
+ * Response from listing transactions.
+ */
+data class ListTransactionsResponse(
+    val transactions: List<TransactionSummary>,
+    val count: Int,
+    val limit: Int,
+    val offset: Int,
+    val tags: List<String> = emptyList(),
+    val rawData: Map<String, Any?> = emptyMap(),
 )
 
 /**
@@ -34,14 +115,42 @@ data class PayoutResponse(
 data class TransactionStatus(
     /** Unique reference ID of the transaction */
     val reference: String,
-    /** Status: "pending", "successful", "failed", "processing", "cancelled" */
+    /** Status: "pending", "successful", "failed", "processing", "cancelled", "on_hold" */
     val status: String,
-    /** Transaction amount in UGX */
+    /** Transaction ID in Nylon Pay system */
+    val id: String? = null,
+    /** Transaction amount in smallest currency unit */
     val amount: Long? = null,
-    /** Currency (e.g. "UGX") */
+    /** Currency (e.g. "UGX", "USD", "KES") */
     val currency: String? = null,
+    /** Transaction type: "collection", "payout", etc. */
+    val type: String? = null,
+    /** Payment method: "mobileMoney", "bank" */
+    val method: String? = null,
+    /** Payment description */
+    val description: String? = null,
+    /** Customer phone number */
+    val phone: String? = null,
+    /** Customer email address */
+    val email: String? = null,
     /** Reason for failure if payment failed */
     val failureReason: String? = null,
+    /** Human-readable status description (especially for on_hold payouts) */
+    val statusText: String? = null,
+    /** Telco / operator transaction ID from customer receipt */
+    val operatorTid: String? = null,
+    /** Present and true if this response replayed an existing transaction */
+    val duplicate: Boolean? = null,
+    /** True if transaction has been pending longer than the delayed threshold */
+    val delayed: Boolean? = null,
+    /** Creation timestamp */
+    val createdAt: String? = null,
+    /** Last updated timestamp */
+    val updatedAt: String? = null,
+    /** Custom metadata attached to transaction */
+    val metadata: Map<String, String> = emptyMap(),
+    /** Tags attached to transaction */
+    val tags: List<String> = emptyList(),
     /** Full raw transaction payload */
     val rawData: Map<String, Any?> = emptyMap(),
 )
@@ -54,6 +163,8 @@ data class PhoneVerification(
     val valid: Boolean,
     /** Normalized phone number (e.g. "256700000000") */
     val phoneNumber: String,
+    /** Registered customer name from mobile money provider if available */
+    val customerName: String? = null,
     /** Mobile network operator (e.g. "MTN", "AIRTEL") if returned */
     val operator: String? = null,
     /** Formatted display name or status */
@@ -76,7 +187,7 @@ data class VerificationResult(
  * Exception thrown when Nylon Pay API returns an error or request fails.
  *
  * @param message Human-readable error message
- * @param category Error category (e.g. "validation", "auth", "limit", "network", "timeout", "internal")
+ * @param category Error category (e.g. "validation", "auth", "limit", "rate_limit", "network", "timeout", "internal")
  * @param retryable Whether the request can be retried safely
  * @param cause Underlying exception if applicable
  */

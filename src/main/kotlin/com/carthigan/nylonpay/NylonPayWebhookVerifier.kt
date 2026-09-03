@@ -34,8 +34,13 @@ class NylonPayWebhookVerifier(
             return VerificationResult(valid = false, deliveryId = null, error = "Missing x-nylon-signature header")
         }
 
+        val trimmedSig = signature.trim()
+        if (trimmedSig != trimmedSig.lowercase()) {
+            return VerificationResult(valid = false, deliveryId = null, error = "Invalid signature: non-canonical format")
+        }
+
         val expected = NylonPayClient.createWebhookSignature(rawBody, webhookSecret)
-        if (!constantTimeEquals(expected, signature.trim())) {
+        if (!constantTimeEquals(expected, trimmedSig)) {
             return VerificationResult(valid = false, deliveryId = null, error = "Invalid signature")
         }
 
@@ -47,7 +52,7 @@ class NylonPayWebhookVerifier(
 
         val deliveryId = root["delivery_id"] as? String
 
-        if (maxTimestampAgeSeconds == 0L) {
+        if (maxTimestampAgeSeconds == DISABLE_FRESHNESS_CHECK) {
             return VerificationResult(valid = true, deliveryId = deliveryId)
         }
         if (maxTimestampAgeSeconds < 0L) {
@@ -101,5 +106,9 @@ class NylonPayWebhookVerifier(
             result = result or (a[i].code xor b[i].code)
         }
         return result == 0
+    }
+
+    companion object {
+        const val DISABLE_FRESHNESS_CHECK: Long = -1L
     }
 }

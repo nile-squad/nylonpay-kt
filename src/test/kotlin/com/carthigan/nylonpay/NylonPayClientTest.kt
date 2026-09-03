@@ -3,6 +3,7 @@ package com.carthigan.nylonpay
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.assertThrows
 
@@ -71,53 +72,160 @@ class NylonPayClientTest {
     }
 
     @Test
+    fun `constructor validates credentials prefix (S12)`() {
+        assertThrows<IllegalArgumentException> {
+            NylonPayClient("", "nps_secret")
+        }
+        assertThrows<IllegalArgumentException> {
+            NylonPayClient("invalid_key", "nps_secret")
+        }
+        assertThrows<IllegalArgumentException> {
+            NylonPayClient("npk_key", "")
+        }
+        assertThrows<IllegalArgumentException> {
+            NylonPayClient("npk_key", "invalid_secret")
+        }
+
+        val client = NylonPayClient("npk_test_key", "nps_test_secret")
+        assertEquals("npk_test_key", client.apiKey)
+    }
+
+    @Test
+    fun `resolveReference validates UUID format`() {
+        val validUuid = "550e8400-e29b-41d4-a716-446655440000"
+        assertEquals(validUuid, NylonPayClient.resolveReference(validUuid))
+
+        // Auto-generates valid UUID on null or blank
+        val generated = NylonPayClient.resolveReference(null)
+        assertTrue(NylonPayClient.UUID_REGEX.matches(generated))
+
+        val generatedBlank = NylonPayClient.resolveReference("   ")
+        assertTrue(NylonPayClient.UUID_REGEX.matches(generatedBlank))
+
+        // Rejects non-UUID strings
+        assertThrows<IllegalArgumentException> {
+            NylonPayClient.resolveReference("not-a-uuid")
+        }
+    }
+
+    @Test
+    fun `normalizeTags normalizes to lowercase and validates limits`() {
+        val tags = listOf(" VIP ", "Promo-2026", "MOBILE")
+        val normalized = NylonPayClient.normalizeTags(tags)
+        assertEquals(listOf("vip", "promo-2026", "mobile"), normalized)
+
+        assertNull(NylonPayClient.normalizeTags(null))
+
+        // Rejects more than 10 tags
+        assertThrows<IllegalArgumentException> {
+            NylonPayClient.normalizeTags((1..11).map { "tag$it" })
+        }
+
+        // Rejects tags longer than 50 chars
+        assertThrows<IllegalArgumentException> {
+            NylonPayClient.normalizeTags(listOf("a".repeat(51)))
+        }
+    }
+
+    @Test
     fun `collectPayment validates parameters`() {
-        val client = NylonPayClient("test-key", "test-secret")
+        val client = NylonPayClient("npk_test", "nps_test")
+        val validUuid = "550e8400-e29b-41d4-a716-446655440000"
 
         assertThrows<IllegalArgumentException> {
-            client.collectPayment(amount = 0, phoneNumber = "+256700000000", reference = "ref-1")
+            client.collectPayment(amount = 0, phoneNumber = "+256700000000", reference = validUuid)
         }
 
         assertThrows<IllegalArgumentException> {
-            client.collectPayment(amount = 499, phoneNumber = "+256700000000", reference = "ref-1")
+            client.collectPayment(amount = 499, phoneNumber = "+256700000000", reference = validUuid)
         }
 
         assertThrows<IllegalArgumentException> {
-            client.collectPayment(amount = 500, phoneNumber = "", reference = "ref-1")
+            client.collectPayment(amount = 500, phoneNumber = "", reference = validUuid)
         }
 
         assertThrows<IllegalArgumentException> {
-            client.collectPayment(amount = 500, phoneNumber = "abc", reference = "ref-1")
+            client.collectPayment(amount = 500, phoneNumber = "abc", reference = validUuid)
+        }
+
+        // Rejects non-UUID custom reference
+        assertThrows<IllegalArgumentException> {
+            client.collectPayment(amount = 500, phoneNumber = "+256700000000", reference = "ref-1")
+        }
+
+        // Requires bank details when method is bank
+        assertThrows<IllegalArgumentException> {
+            client.collectPayment(
+                amount = 500,
+                phoneNumber = "+256700000000",
+                reference = validUuid,
+                method = "bank",
+                bank = null,
+            )
         }
     }
 
     @Test
     fun `makePayout validates parameters`() {
-        val client = NylonPayClient("test-key", "test-secret")
+        val client = NylonPayClient("npk_test", "nps_test")
+        val validUuid = "550e8400-e29b-41d4-a716-446655440000"
 
         assertThrows<IllegalArgumentException> {
-            client.makePayout(amount = 4000, phoneNumber = "+256700000000", accountHolderName = "John")
+            client.makePayout(amount = 4000, phoneNumber = "+256700000000", accountHolderName = "John", reference = validUuid)
         }
 
         assertThrows<IllegalArgumentException> {
-            client.makePayout(amount = 5000, phoneNumber = "", accountHolderName = "John")
+            client.makePayout(amount = 5000, phoneNumber = "", accountHolderName = "John", reference = validUuid)
         }
 
         assertThrows<IllegalArgumentException> {
-            client.makePayout(amount = 5000, phoneNumber = "+256700000000", accountHolderName = "")
+            client.makePayout(amount = 5000, phoneNumber = "+256700000000", accountHolderName = "", reference = validUuid)
+        }
+    }
+
+    @Test
+    fun `createInvoice validates parameters`() {
+        val client = NylonPayClient("npk_test", "nps_test")
+
+        assertThrows<IllegalArgumentException> {
+            client.createInvoice(amount = 400, customerEmail = "test@example.com")
+        }
+
+        assertThrows<IllegalArgumentException> {
+            client.createInvoice(amount = 500, customerEmail = "")
+        }
+
+        assertThrows<IllegalArgumentException> {
+            client.createInvoice(
+                amount = 500,
+                customerEmail = "test@example.com",
+                items = listOf(InvoiceItem("Item", quantity = 0, unitPrice = 500)),
+            )
+        }
+
+        assertThrows<IllegalArgumentException> {
+            client.createInvoice(
+                amount = 500,
+                customerEmail = "test@example.com",
+                items = listOf(InvoiceItem("Item", quantity = 1, unitPrice = -100)),
+            )
         }
     }
 
     @Test
     fun `getStatus and getTransaction validate reference`() {
-        val client = NylonPayClient("test-key", "test-secret")
+        val client = NylonPayClient("npk_test", "nps_test")
 
         assertThrows<IllegalArgumentException> {
             client.getStatus("")
         }
 
         assertThrows<IllegalArgumentException> {
-            client.getTransaction("")
+            client.getTransaction(reference = null, id = null)
+        }
+
+        assertThrows<IllegalArgumentException> {
+            client.getTransaction(reference = "", id = "")
         }
     }
 }

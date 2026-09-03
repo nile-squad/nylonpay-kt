@@ -105,8 +105,33 @@ class NylonPayWebhookVerifierTest {
     }
 
     @Test
-    fun `allow any timestamp when maxTimestampAgeSeconds is 0`() {
-        val unconstrainedVerifier = NylonPayWebhookVerifier(secret, maxTimestampAgeSeconds = 0)
+    fun `reject non-canonical uppercase signature`() {
+        val now = Instant.now().epochSecond
+        val bodyStr = """{"delivery_id":"del_case","timestamp":$now}"""
+        val rawBody = bodyStr.toByteArray()
+        val signature = NylonPayClient.createWebhookSignature(rawBody, secret).uppercase()
+
+        val result = verifier.verify(rawBody, signature)
+        assertFalse(result.valid)
+        assertEquals("Invalid signature: non-canonical format", result.error)
+    }
+
+    @Test
+    fun `maxTimestampAgeSeconds is 0 means zero-second tolerance (rejects stale timestamp)`() {
+        val zeroToleranceVerifier = NylonPayWebhookVerifier(secret, maxTimestampAgeSeconds = 0)
+        val staleTimestamp = Instant.now().epochSecond - 5
+        val bodyStr = """{"delivery_id":"del_stale","timestamp":$staleTimestamp}"""
+        val rawBody = bodyStr.toByteArray()
+        val signature = NylonPayClient.createWebhookSignature(rawBody, secret)
+
+        val result = zeroToleranceVerifier.verify(rawBody, signature)
+        assertFalse(result.valid)
+        assertTrue(result.error?.contains("Timestamp too old") == true)
+    }
+
+    @Test
+    fun `allow any timestamp when maxTimestampAgeSeconds is DISABLE_FRESHNESS_CHECK (-1)`() {
+        val unconstrainedVerifier = NylonPayWebhookVerifier(secret, maxTimestampAgeSeconds = NylonPayWebhookVerifier.DISABLE_FRESHNESS_CHECK)
         val oldTimestamp = 1600000000L
         val bodyStr = """{"delivery_id":"del_any_ts","timestamp":$oldTimestamp}"""
         val rawBody = bodyStr.toByteArray()
@@ -119,11 +144,11 @@ class NylonPayWebhookVerifierTest {
 
     @Test
     fun `client verifyWebhook convenience method works`() {
-        val client = NylonPayClient("test-key", secret)
+        val client = NylonPayClient("npk_test_key", "nps_secret_123")
         val now = Instant.now().epochSecond
         val bodyStr = """{"delivery_id":"del_client","timestamp":$now}"""
         val rawBody = bodyStr.toByteArray()
-        val signature = NylonPayClient.createWebhookSignature(rawBody, secret)
+        val signature = NylonPayClient.createWebhookSignature(rawBody, "nps_secret_123")
 
         val result = client.verifyWebhook(rawBody, signature)
         assertTrue(result.valid)

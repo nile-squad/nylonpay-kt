@@ -7,13 +7,15 @@ Official Kotlin & Java SDK for the [Nylon Pay](https://nylonpay.nilesquad.com) m
 
 ## Features
 
-- **Collect Payments** — Mobile money collections in UGX (MTN / Airtel)
-- **Payouts & Withdrawals** — Mobile money disbursement / transfer to customer numbers
-- **Transaction Lookup & Real-time Status** — Query payments by reference ID
-- **Phone Verification** — Validate mobile money registered phone numbers
-- **Webhook Verification** — HMAC-SHA256 signature check + delivery ID idempotency + timestamp replay protection
-- **Deterministic Request Signing** — Canonical JSON ordering + HMAC-SHA256 headers (`x-nylon-key`, `x-nylon-nonce`, `x-nylon-timestamp`, `x-nylon-signature`)
-- **Response Integrity** — Validates server `_responseSignature` automatically
+- **Collect Payments** — Mobile money collections (MTN / Airtel) and bank collections
+- **Blocking Resolve** — `collectPaymentAndResolve` & `makePayoutAndResolve` with adaptive polling until terminal state
+- **Payouts & Withdrawals** — Mobile money and bank disbursement / transfers to customer accounts
+- **Hosted Invoices** — Create payment links for card and mobile money checkout flows
+- **Transaction Queries & Tag Filtering** — Query payments by reference or database ID, list transactions by tags and date range
+- **Phone Verification** — Validate mobile money registered phone numbers and registered customer names
+- **Webhook Verification** — Constant-time HMAC-SHA256 signature check, delivery ID tracking, and timestamp replay protection
+- **Deterministic Request Signing (RFC 8785 / JCS)** — Canonical Unicode code-point key ordering + HMAC-SHA256 headers (`x-nylon-key`, `x-nylon-nonce`, `x-nylon-timestamp`, `x-nylon-signature`)
+- **Response Nonce Binding & Integrity** — Rejects replayed responses and validates server `_responseSignature` fail-closed
 - **Smart Retries** — Automatic exponential backoff + jitter for transient network/server glitches
 - **Zero External Dependencies** — Uses only Java 11+ standard library (`java.net.http`, `javax.crypto`, `java.time`)
 
@@ -75,29 +77,43 @@ val client = NylonPayClient(
     apiSecret = "nps_your_api_secret",
 )
 
-// 1. Collect Mobile Money Payment (Min: 500 UGX)
+// 1. Collect Mobile Money Payment (Fire-and-forget for webhook flows)
 val payment = client.collectPayment(
-    amount = 500,
+    amount = 5000,
     phoneNumber = "0700000000", // Automatically normalized to 256700000000
     customerName = "John Doe",
-    description = "Subscription Payment",
+    description = "Order #1234",
+    tags = listOf("checkout", "mobile"),
 )
-
-println("Status: ${payment.status}")       // "pending" / "successful"
+println("Status: ${payment.status}")       // "pending"
 println("Reference: ${payment.reference}") // UUID reference to track payment
 
-// 2. Check Payment Status
-val status = client.getStatus(payment.reference)
-println("Current Status: ${status.status}")
+// 2. Or Collect & Block Until Terminal State (Success, Failed, Cancelled)
+val resolvedTx = client.collectPaymentAndResolve(
+    amount = 5000,
+    phoneNumber = "0700000000",
+    customerName = "John Doe",
+    description = "Quick checkout",
+)
+println("Final status: ${resolvedTx.status}") // "successful" / "failed"
 
 // 3. Make a Payout / Disbursement (Min: 5,000 UGX)
 val payout = client.makePayout(
-    amount = 5000,
+    amount = 50000,
     phoneNumber = "0770000000",
     accountHolderName = "Jane Doe",
     description = "Reward Payout",
 )
 println("Payout Reference: ${payout.reference}")
+
+// 4. Create a Hosted Payment Invoice (Card & Mobile Money)
+val invoice = client.createInvoice(
+    amount = 25000,
+    customerEmail = "customer@example.com",
+    customerName = "Alice",
+    description = "Monthly Subscription",
+)
+println("Send payment link to customer: ${invoice.paymentLink}")
 ```
 
 ---
@@ -117,11 +133,17 @@ public class Main {
         );
 
         PaymentResponse response = client.collectPayment(
-            500,
+            5000,
             "0700000000",
             null, // auto-generates UUID
             "John Doe",
-            "Subscription Payment"
+            null, // customerEmail
+            "Order #1234",
+            "UGX",
+            "mobileMoney",
+            null, // bank details
+            null, // metadata
+            null  // tags
         );
 
         System.out.println("Status: " + response.getStatus());
@@ -136,14 +158,12 @@ public class Main {
 
 Verify webhook callbacks from Nylon Pay safely with constant-time HMAC-SHA256 signature verification and timestamp freshness validation:
 
-### In Ktor / Spring Boot / Micronaut / Servlets:
-
 ```kotlin
 import com.carthigan.nylonpay.NylonPayWebhookVerifier
 
 val verifier = NylonPayWebhookVerifier(
     webhookSecret = "nps_your_webhook_secret", // from Nylon Pay dashboard
-    maxTimestampAgeSeconds = 300L,              // 5 minutes replay tolerance
+    maxTimestampAgeSeconds = 300L,              // 5 minutes replay tolerance (pass -1L to disable)
 )
 
 // In your HTTP webhook handler:
@@ -161,6 +181,8 @@ if (result.valid) {
 }
 ```
 
+> **Note on replay tolerance:** `maxTimestampAgeSeconds = 0L` enforces **zero tolerance** (maximum strictness). To explicitly disable the freshness check, pass `NylonPayWebhookVerifier.DISABLE_FRESHNESS_CHECK` (`-1L`).
+
 ---
 
 ## Configuration Options
@@ -170,8 +192,10 @@ val client = NylonPayClient(
     apiKey = "npk_...",
     apiSecret = "nps_...",
     baseUrl = "https://api.nylonpay.nilesquad.com/api/services", // Optional custom endpoint
-    timeout = Duration.ofSeconds(30),                           // Optional timeout
+    timeout = Duration.ofSeconds(90),                           // Optional timeout (covers inline resolve)
     maxRetries = 3,                                             // Auto-retry transient errors
+    maxPollInterval = Duration.ofSeconds(2),                    // Base polling interval
+    maxPollDuration = null,                                     // Optional total polling cap
 )
 ```
 
@@ -180,21 +204,28 @@ val client = NylonPayClient(
 | `apiKey` | String | *Required* | API Key starting with `npk_` |
 | `apiSecret` | String | *Required* | API Secret starting with `nps_` |
 | `baseUrl` | String | `https://api.nylonpay.nilesquad.com/api/services` | Base URL for API calls |
-| `timeout` | Duration | `30s` | HTTP connection & read timeout |
+| `timeout` | Duration | `90s` | HTTP connection & read timeout |
 | `maxRetries` | Int | `3` | Number of automatic retries on network/server errors (408, 429, 5xx) |
+| `maxPollInterval` | Duration | `2s` | Initial polling interval for resolve operations |
+| `maxPollDuration` | Duration? | `null` | Optional timeout cap on resolve polling (null = wait until terminal) |
 
 ---
 
 ## API Methods
 
-| Method | Parameters | Description |
-|---|---|---|
-| `collectPayment` | `amount`, `phoneNumber`, `reference?`, `customerName?`, `description?` | Trigger mobile money prompt on user's phone |
-| `getStatus` | `reference` | Fetch current transaction status |
-| `getTransaction` | `reference` | Fetch detailed transaction records |
-| `makePayout` | `amount`, `phoneNumber`, `accountHolderName`, `reference?`, `description?` | Disburse money to customer mobile money wallet |
-| `verifyPhone` | `phoneNumber` | Verify mobile money account validity |
-| `verifyWebhook` | `rawBody`, `signature`, `maxTimestampAgeSeconds?` | Verify incoming webhook payload & timestamp |
+| Method | Description |
+|---|---|
+| `collectPayment(...)` | Initiate a mobile money or bank collection (returns immediate `PaymentResponse`) |
+| `collectPaymentAndResolve(...)` | Initiate collection and block until terminal state (`successful`, `failed`, `cancelled`) |
+| `makePayout(...)` | Disburse money to customer mobile money or bank account |
+| `makePayoutAndResolve(...)` | Initiate payout and block until terminal state |
+| `getStatus(reference)` | Fetch current lightweight transaction status |
+| `getTransaction(reference?, id?)` | Fetch full transaction details by reference UUID or transaction ID |
+| `createInvoice(...)` | Create a hosted payment invoice link (supports card & mobile money) |
+| `listTransactions(...)` | Query transactions by tags, status, type, and date range with pagination |
+| `getTransactionsByTag(tag, ...)` | Query transactions associated with a specific tag |
+| `verifyPhone(phoneNumber)` | Verify mobile money account validity and registered customer name |
+| `verifyWebhook(rawBody, signature, tolerance?)` | Verify incoming webhook payload authenticity and freshness |
 
 ---
 
@@ -217,3 +248,4 @@ try {
 ## License
 
 MIT License. Copyright (c) 2026 Nile Squad.
+

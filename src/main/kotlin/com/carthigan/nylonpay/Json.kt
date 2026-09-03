@@ -7,18 +7,27 @@ internal object Json {
     fun serialize(value: Any?): String = when (value) {
         null -> "null"
         is Boolean -> value.toString()
+        is Double, is Float -> {
+            val d = (value as Number).toDouble()
+            if (d.isFinite() && d == d.toLong().toDouble()) {
+                d.toLong().toString()
+            } else {
+                d.toString()
+            }
+        }
         is Number -> value.toString()
         is String -> buildString {
             append('"')
             for (ch in value) {
-                when (ch) {
-                    '\\' -> append("\\\\")
-                    '"' -> append("\\\"")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
-                    '\b' -> append("\\b")
-                    '\u000C' -> append("\\f")
+                when {
+                    ch == '\\' -> append("\\\\")
+                    ch == '"' -> append("\\\"")
+                    ch == '\n' -> append("\\n")
+                    ch == '\r' -> append("\\r")
+                    ch == '\t' -> append("\\t")
+                    ch == '\b' -> append("\\b")
+                    ch == '\u000C' -> append("\\f")
+                    ch.code < 0x20 -> append("\\u%04x".format(ch.code))
                     else -> append(ch)
                 }
             }
