@@ -148,10 +148,16 @@ class NylonPayWebhookVerifierTest {
         val now = Instant.now().epochSecond
         val bodyStr = """{"delivery_id":"del_client","timestamp":$now}"""
         val rawBody = bodyStr.toByteArray()
-        val signature = NylonPayClient.createWebhookSignature(rawBody, "nps_secret_123")
+        val signature = NylonPayClient.createWebhookSignature(rawBody, "webhook_secret_456")
 
-        val result = client.verifyWebhook(rawBody, signature)
+        val result = client.verifyWebhook(rawBody, signature, "webhook_secret_456")
         assertTrue(result.valid)
         assertEquals("del_client", result.deliveryId)
+
+        // The API secret is not the webhook secret: a delivery signed with it
+        // must fail verification, never pass.
+        val signedWithApiSecret = NylonPayClient.createWebhookSignature(rawBody, "nps_secret_123")
+        val wrongSecretResult = client.verifyWebhook(rawBody, signedWithApiSecret, "webhook_secret_456")
+        assertFalse(wrongSecretResult.valid)
     }
 }

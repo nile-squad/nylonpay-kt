@@ -246,3 +246,70 @@ class NylonPayClientTest {
         }
     }
 }
+
+    @Test
+    fun `normalizePhone takes the payment currency dial code`() {
+        // A 9-digit local number typed without its 0 takes the dial code.
+        assertEquals("255712345678", NylonPayClient.normalizePhone("712345678", "TZS"))
+        // A Republic of Congo local keeps its leading 0.
+        assertEquals("242061234567", NylonPayClient.normalizePhone("061234567", "XAF"))
+        // Kenya locals take 254.
+        assertEquals("254710000000", NylonPayClient.normalizePhone("0710000000", "KES"))
+        // International numbers pass through.
+        assertEquals("254710000000", NylonPayClient.normalizePhone("+254 710 000 000", "KES"))
+        // Unknown or blank currency means Uganda.
+        assertEquals("256771234567", NylonPayClient.normalizePhone("0771234567", "GBP"))
+        assertEquals("256771234567", NylonPayClient.normalizePhone("0771234567"))
+    }
+
+    @Test
+    fun `requireWholeAmount rejects a fractional amount instead of truncating`() {
+        // 500.75 must fail validation, not silently become 500.
+        assertThrows<IllegalArgumentException> {
+            NylonPayClient.requireWholeAmount(500.75)
+        }
+        assertEquals(500L, NylonPayClient.requireWholeAmount(500))
+        assertEquals(500L, NylonPayClient.requireWholeAmount(500.0))
+    }
+
+    @Test
+    fun `exception reason is uppercase and derived from category`() {
+        assertEquals("PROVIDER", NylonPayException("rejected", category = "provider").reason)
+        assertEquals("NOT_FOUND", NylonPayException("missing", category = "not_found").reason)
+        assertEquals("VALIDATION", NylonPayException("bad input", category = "validation").reason)
+        // An explicit reason wins: a connection break that is not a DNS
+        // failure reads as the service being down, not this host being offline.
+        val down = NylonPayException("Nylon Pay services seem to be down", category = "network", explicitReason = "SERVICES_DOWN")
+        assertEquals("SERVICES_DOWN", down.reason)
+        assertEquals("network", down.category)
+    }
+
+    @Test
+    fun `parseErrorCategory reads past an error-code tail`() {
+        // Clients advertising the error-code feature receive the code after the
+        // category; the category must survive instead of degrading to internal.
+        val (msg, category, code) = NylonPayClient.parseErrorCategory(
+            "Payer declined -- error-type: provider -- error-code: pin_invalid",
+            400,
+        )
+        assertEquals("Payer declined", msg)
+        assertEquals("provider", category)
+        assertEquals("pin_invalid", code)
+
+        // The plain tail still parses.
+        val (msg2, category2, code2) = NylonPayClient.parseErrorCategory(
+            "Rejected -- error-type: account",
+            400,
+        )
+        assertEquals("Rejected", msg2)
+        assertEquals("account", category2)
+        assertNull(code2)
+    }
+
+    @Test
+    fun `backoff base is one second per the spec`() {
+        val client = NylonPayClient("npk_test", "nps_test")
+        val delay = client.calculateBackoff(0)
+        // base 1000ms + jitter under 250ms.
+        assertTrue(delay in 1000L..1249L, "backoff(0) = $delay, want 1000..1249")
+    }

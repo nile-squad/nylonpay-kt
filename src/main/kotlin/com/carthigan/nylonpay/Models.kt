@@ -135,6 +135,10 @@ data class TransactionStatus(
     val email: String? = null,
     /** Reason for failure if payment failed */
     val failureReason: String? = null,
+    /** Failure category grouping who caused the failure (provider/customer/internal/validation) */
+    val failureCategory: String? = null,
+    /** Nylon-owned failure code, e.g. "insufficient_balance" or "pin_invalid" */
+    val failureCode: String? = null,
     /** Human-readable status description (especially for on_hold payouts) */
     val statusText: String? = null,
     /** Telco / operator transaction ID from customer receipt */
@@ -189,11 +193,56 @@ data class VerificationResult(
  * @param message Human-readable error message
  * @param category Error category (e.g. "validation", "auth", "limit", "rate_limit", "network", "timeout", "internal")
  * @param retryable Whether the request can be retried safely
+ * @param explicitReason Optional ALL-CAPS reason override, for cases the category alone cannot express (NETWORK vs SERVICES_DOWN)
  * @param cause Underlying exception if applicable
  */
 class NylonPayException(
     message: String,
     val category: String? = null,
     val retryable: Boolean = false,
+    private val explicitReason: String? = null,
     cause: Throwable? = null,
-) : RuntimeException(message, cause)
+) : RuntimeException(message, cause) {
+
+    /**
+     * Optional machine code the backend appends after the category
+     * (` -- error-code: <code>`), present only when the backend sent one.
+     */
+    var code: String? = null
+
+    /**
+     * The ALL-CAPS reason merchants branch on (AUTH, VALIDATION, RATE_LIMIT,
+     * PROVIDER, DUPLICATE, NOT_FOUND, ACCOUNT, LIMIT, NETWORK,
+     * SERVICES_DOWN, TIMEOUT, INTERNAL). Derived from the category when no
+     * explicit reason was set; never disagrees with it.
+     */
+    val reason: String?
+        get() = explicitReason ?: category?.let { CATEGORY_TO_REASON[it.lowercase()] }
+
+    companion object {
+        /** Category to reason. Category stays as the deprecated alias field. */
+        val CATEGORY_TO_REASON = mapOf(
+            "auth" to "AUTH",
+            "validation" to "VALIDATION",
+            "limit" to "LIMIT",
+            "rate_limit" to "RATE_LIMIT",
+            "account" to "ACCOUNT",
+            "provider" to "PROVIDER",
+            "duplicate" to "DUPLICATE",
+            "not_found" to "NOT_FOUND",
+            "internal" to "INTERNAL",
+            "network" to "NETWORK",
+            "timeout" to "TIMEOUT",
+        )
+    }
+}
+
+/**
+ * The merchant's own text, sent to the payer when a collection succeeds.
+ * Message is 1 to 160 characters after trimming. Each SMS costs 50 UGX from
+ * the main UGX wallet; a short wallet skips it and charges nothing. Sandbox
+ * collections never send.
+ */
+data class CollectSms(
+    val message: String,
+)
