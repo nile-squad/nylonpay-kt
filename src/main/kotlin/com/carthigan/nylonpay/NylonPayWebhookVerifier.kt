@@ -34,13 +34,12 @@ class NylonPayWebhookVerifier(
             return VerificationResult(valid = false, deliveryId = null, error = "Missing x-nylon-signature header")
         }
 
-        val trimmedSig = signature.trim()
-        if (trimmedSig != trimmedSig.lowercase()) {
+        if (signature != signature.lowercase()) {
             return VerificationResult(valid = false, deliveryId = null, error = "Invalid signature: non-canonical format")
         }
 
         val expected = NylonPayClient.createWebhookSignature(rawBody, webhookSecret)
-        if (!NylonPayClient.constantTimeEquals(expected, trimmedSig)) {
+        if (!NylonPayClient.constantTimeEquals(expected, signature)) {
             return VerificationResult(valid = false, deliveryId = null, error = "Invalid signature")
         }
 

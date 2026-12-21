@@ -34,6 +34,38 @@
 
 ### Added
 
-- Sandbox-only `testOutcome`, `prompt` and `sms` inputs on collections, and
-  `testOutcome`/`prompt` on payouts, matching the TypeScript, Python and PHP
-  SDKs.
+- Sandbox-only `testOutcome` (validated against `"success"`, `"fail"`, and all
+  9 `FAILURE_CODES` including `pin_invalid` and `prompt_expired`), `prompt`
+  (validated against `"pin"`), and `sms` (`CollectSms`, trimmed 1-160
+  characters) inputs on collections, and `testOutcome`/`prompt` on payouts.
+- Event-driven `PaymentInstance` (`collectPaymentAsync`, `makePayoutAsync`,
+  `on`, `once`, `off`, `waitForCompletion`, `close`) with single-flight
+  jittered polling, reference-mismatch checks, and `onDelayed = "wait" | "return"`.
+- Thread-safe singleton factory `NylonPayClient.create(..., force = false)`
+  keyed on API key, secret hash, and base URL.
+- Reachability tracker (5-minute success freshness, 15-second down pause,
+  3-second unsigned `POST {}` probe) and global `onError` callback.
+- Lifecycle hooks (`SdkHooks`, `SdkHook`, `HookResult`, `AfterHookInput`) with
+  contained error handling and full re-validation of `before*` mutations.
+- Optional `purpose` parameter on `verifyPhone`, filter parameters on
+  `getTransactionsByTag`, `InvoiceResponse.url`, and `maxPollAttempts` /
+  `onDelayed` configuration.
+- Canonical Security Test suite (`SecurityTest`, S1-S21), Integration Test
+  suite (`IntegrationTest`, I1-I19), `SKILL.md`, and `LICENSE`.
+
+### Fixed (Spec 2.9.1 parity)
+
+- HTTP 502/503/504 after retries exhaust now return `SERVICES_DOWN` instead of
+  falling through to JSON parsing (`INTERNAL`).
+- Non-JSON HTTP 200 responses return a single non-retryable `INTERNAL` error
+  without dumping raw response bodies.
+- Error messages no longer expose internal mechanics (`missing signature`,
+  `nonce mismatch`, raw payloads) per Spec Invariant 24.
+- `Json.serialize` properly escapes map keys; `verifyResponseSignature` and
+  `NylonPayWebhookVerifier` strictly enforce canonical lowercase hex;
+  `generateFingerprint` drops runtime version fields per Spec D4.
+- Retry backoff passes the current attempt index before incrementing so attempt
+  0 starts at 1s + jitter (0-500ms).
+- Moved the five orphaned tests in `NylonPayClientTest.kt` back inside
+  `class NylonPayClientTest` and removed the unused duplicate `HttpRequest`
+  builder in `NylonPayClient.kt`.

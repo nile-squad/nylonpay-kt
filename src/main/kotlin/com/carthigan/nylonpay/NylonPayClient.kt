@@ -1,14 +1,17 @@
 package com.carthigan.nylonpay
 
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -16,15 +19,21 @@ import javax.crypto.spec.SecretKeySpec
  * Nylon Pay SDK client for collecting mobile money/bank payments, querying transactions,
  * managing hosted invoices, and performing mobile money/bank payouts.
  *
+ * Implements the Nylon Pay SDK Spec (v2.9.1).
+ *
  * @param apiKey Your Nylon Pay API key (`npk_...`)
  * @param apiSecret Your Nylon Pay API secret (`nps_...`)
- * @param baseUrl API endpoint (default: production)
+ * @param baseUrl API endpoint (default: [DEFAULT_BASE_URL])
  * @param timeout Request timeout duration (default: 90s, covers inline resolve windows)
  * @param maxRetries Maximum retry attempts for transient server/network errors (default: 3)
  * @param maxPollInterval Initial polling interval for resolve operations (default: 2s)
  * @param maxPollDuration Optional cap on total polling duration during resolve operations (default: null = wait until terminal)
+ * @param maxPollAttempts Optional cap on poll attempts during resolve operations (default: null = wait until terminal)
+ * @param onDelayed Behavior when a payment is flagged delayed: `"wait"` (default) or `"return"`
+ * @param hooks Optional lifecycle hooks (`beforeCollect`, `afterCollect`, `beforePayout`, `afterPayout`)
+ * @param onError Optional global error handler invoked once per final operation error
  */
-class NylonPayClient(
+class NylonPayClient @JvmOverloads constructor(
     val apiKey: String,
     private val apiSecret: String,
     val baseUrl: String = DEFAULT_BASE_URL,
@@ -32,12 +41,17 @@ class NylonPayClient(
     val maxRetries: Int = 3,
     val maxPollInterval: Duration = Duration.ofSeconds(2),
     val maxPollDuration: Duration? = null,
+    val maxPollAttempts: Int? = null,
+    val onDelayed: String = "wait",
+    val hooks: SdkHooks? = null,
+    val onError: SdkErrorHandler? = null,
 ) {
     init {
         require(apiKey.isNotBlank()) { "apiKey is required" }
         require(apiKey.startsWith("npk_")) { "apiKey must start with \"npk_\"" }
         require(apiSecret.isNotBlank()) { "apiSecret is required" }
         require(apiSecret.startsWith("nps_")) { "apiSecret must start with \"nps_\"" }
+        require(onDelayed == "wait" || onDelayed == "return") { "onDelayed must be \"wait\" or \"return\"" }
     }
 
     private val httpClient: HttpClient = HttpClient.newBuilder()
@@ -47,20 +61,16 @@ class NylonPayClient(
     private val secureRandom = SecureRandom()
     private val fingerprint: String = generateFingerprint()
 
+    /** Internal hooks for unit/security testing without live network calls. */
+    internal var transportOverride: ((url: String, body: String, headers: Map<String, String>, timeout: Duration) -> RawHttpResponse)? = null
+    internal var maxResponseBytes: Long = MAX_RESPONSE_BYTES
+    internal var reachability: ReachabilityTracker = ReachabilityTracker(probe = { probeReachability() })
+
+    override fun toString(): String = "NylonPayClient(apiKey=$apiKey, baseUrl=$baseUrl)"
+
     /**
      * Initiate a payment collection (mobile money or bank).
      *
-     * @param amount Amount in smallest currency unit (must be at least 500 UGX for UGX collections)
-     * @param phoneNumber Customer phone number (e.g. "0700000000", "+256700000000", or "256700000000")
-     * @param reference Your unique transaction reference (UUID). Auto-generated if null or blank.
-     * @param customerName Customer display name (default: "Customer")
-     * @param customerEmail Optional customer email for receipts
-     * @param description Payment description (default: "Payment")
-     * @param currency Currency code (default: "UGX", also supports "USD", "KES", etc.)
-     * @param method Payment method: "mobileMoney" or "bank" (default: "mobileMoney")
-     * @param bank Bank account details (required if method is "bank")
-     * @param metadata Optional key-value metadata to attach to the transaction
-     * @param tags Optional merchant-defined tags for categorizing the transaction (max 10)
      * @return [PaymentResponse] with status, reference ID, and API message
      */
     @Throws(NylonPayException::class, IllegalArgumentException::class)
@@ -80,17 +90,25 @@ class NylonPayClient(
         prompt: String? = null,
         sms: CollectSms? = null,
     ): PaymentResponse {
-        val (finalReference, operationPayload) = buildCollectPayload(
+        val (finalReference, rawPayload, wirePayload) = prepareCollectWithHooks(
             amount, phoneNumber, reference, customerName, customerEmail,
             description, currency, method, bank, metadata, tags,
             testOutcome, prompt, sms,
         )
 
-        val data = executeAction(ACTION_COLLECT_PAYMENT, operationPayload)
+        val data = try {
+            executeAction(ACTION_COLLECT_PAYMENT, wirePayload)
+        } catch (ex: NylonPayException) {
+            runAfterHook(hooks?.afterCollect, HookResult(finalReference, error = ex), wirePayload, rawPayload)
+            throw ex
+        }
+
         val status = data["status"] as? String ?: "pending"
         val ref = data["reference"] as? String ?: finalReference
         val message = data["message"] as? String
         val duplicate = data["duplicate"] as? Boolean
+
+        runAfterHook(hooks?.afterCollect, HookResult(ref, status = status), wirePayload, rawPayload)
 
         return PaymentResponse(
             status = status,
@@ -99,6 +117,48 @@ class NylonPayClient(
             duplicate = duplicate,
             data = data,
         )
+    }
+
+    /**
+     * Initiate a payment collection and return an event-driven [PaymentInstance]
+     * that polls in the background until terminal state (Spec PaymentInstance contract).
+     *
+     * Throws [IllegalArgumentException] synchronously on invalid input.
+     * Server-side initiation errors are emitted as [PaymentEvent.ERROR] on the returned instance.
+     */
+    @Throws(IllegalArgumentException::class)
+    fun collectPaymentAsync(
+        amount: Number,
+        phoneNumber: String,
+        reference: String? = null,
+        customerName: String = "Customer",
+        customerEmail: String? = null,
+        description: String = "Payment",
+        currency: String = "UGX",
+        method: String = "mobileMoney",
+        bank: BankDetails? = null,
+        metadata: Map<String, String>? = null,
+        tags: List<String>? = null,
+        testOutcome: String? = null,
+        prompt: String? = null,
+        sms: CollectSms? = null,
+    ): PaymentInstance {
+        val (finalReference, rawPayload, wirePayload) = prepareCollectWithHooks(
+            amount, phoneNumber, reference, customerName, customerEmail,
+            description, currency, method, bank, metadata, tags,
+            testOutcome, prompt, sms,
+        )
+
+        return try {
+            val data = executeAction(ACTION_COLLECT_PAYMENT, wirePayload)
+            val status = data["status"] as? String ?: "pending"
+            val ref = data["reference"] as? String ?: finalReference
+            runAfterHook(hooks?.afterCollect, HookResult(ref, status = status), wirePayload, rawPayload)
+            newPaymentInstance(ref, status, initialError = null)
+        } catch (ex: NylonPayException) {
+            runAfterHook(hooks?.afterCollect, HookResult(finalReference, error = ex), wirePayload, rawPayload)
+            newPaymentInstance(finalReference, "pending", initialError = ex)
+        }
     }
 
     /**
@@ -125,20 +185,28 @@ class NylonPayClient(
         sms: CollectSms? = null,
         pollDuration: Duration? = maxPollDuration,
     ): TransactionStatus {
-        val (finalReference, operationPayload) = buildCollectPayload(
+        val (finalReference, rawPayload, wirePayload) = prepareCollectWithHooks(
             amount, phoneNumber, reference, customerName, customerEmail,
             description, currency, method, bank, metadata, tags,
             testOutcome, prompt, sms,
         )
 
-        val data = executeAction(ACTION_COLLECT_PAYMENT_AND_RESOLVE, operationPayload)
-        val status = data["status"] as? String ?: "pending"
-
-        if (isTerminalStatus(status)) {
-            return mapToTransactionStatus(data, finalReference)
+        val data = try {
+            executeAction(ACTION_COLLECT_PAYMENT_AND_RESOLVE, wirePayload)
+        } catch (ex: NylonPayException) {
+            runAfterHook(hooks?.afterCollect, HookResult(finalReference, error = ex), wirePayload, rawPayload)
+            throw ex
         }
 
-        return pollUntilTerminal(finalReference, pollDuration)
+        val status = data["status"] as? String ?: "pending"
+        val ref = data["reference"] as? String ?: finalReference
+        runAfterHook(hooks?.afterCollect, HookResult(ref, status = status), wirePayload, rawPayload)
+
+        if (isTerminalStatus(status)) {
+            return mapToTransactionStatus(data, ref)
+        }
+
+        return pollUntilTerminal(ref, pollDuration)
     }
 
     /**
@@ -189,17 +257,28 @@ class NylonPayClient(
      * Verify if a phone number is registered on mobile money and retrieve account details.
      *
      * @param phoneNumber Phone number to verify
+     * @param purpose Optional routing hint: `"collection"` or `"payout"`
      * @return [PhoneVerification] result
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
-    fun verifyPhone(phoneNumber: String): PhoneVerification {
+    fun verifyPhone(phoneNumber: String, purpose: String? = null): PhoneVerification {
         require(phoneNumber.isNotBlank()) { "Phone number is required" }
+        if (purpose != null) {
+            require(purpose == "collection" || purpose == "payout") {
+                "purpose must be \"collection\" or \"payout\""
+            }
+        }
         val normalized = normalizePhone(phoneNumber)
+        require(isValidPhoneFormat(normalized)) { "Invalid phone number format: $phoneNumber" }
 
         val payload = linkedMapOf<String, Any>(
             "phoneNumber" to normalized,
             "_fingerprint" to fingerprint,
         )
+        if (purpose != null) {
+            payload["purpose"] = purpose
+        }
 
         return try {
             val data = executeAction(ACTION_VERIFY_PHONE, payload)
@@ -225,17 +304,6 @@ class NylonPayClient(
 
     /**
      * Initiate a payout (withdrawal / disbursement) to mobile money or bank account.
-     *
-     * @param amount Amount in smallest currency unit (must be at least 5,000 UGX for UGX payouts)
-     * @param phoneNumber Recipient mobile money number
-     * @param accountHolderName Recipient account name
-     * @param destination Optional specific destination details (e.g. bank transfer)
-     * @param reference Your unique transaction reference (UUID). Auto-generated if null or blank.
-     * @param description Payout description
-     * @param currency Currency code (default: "UGX")
-     * @param metadata Custom metadata map
-     * @param tags Custom tags list (max 10)
-     * @return [PayoutResponse]
      */
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun makePayout(
@@ -251,17 +319,25 @@ class NylonPayClient(
         testOutcome: String? = null,
         prompt: String? = null,
     ): PayoutResponse {
-        val (finalReference, operationPayload) = buildPayoutPayload(
+        val (finalReference, rawPayload, wirePayload) = preparePayoutWithHooks(
             amount, phoneNumber, accountHolderName, destination,
             reference, description, currency, metadata, tags,
             testOutcome, prompt,
         )
 
-        val data = executeAction(ACTION_MAKE_PAYOUT, operationPayload)
+        val data = try {
+            executeAction(ACTION_MAKE_PAYOUT, wirePayload)
+        } catch (ex: NylonPayException) {
+            runAfterHook(hooks?.afterPayout, HookResult(finalReference, error = ex), wirePayload, rawPayload)
+            throw ex
+        }
+
         val status = data["status"] as? String ?: "pending"
         val ref = data["reference"] as? String ?: finalReference
         val message = data["message"] as? String
         val duplicate = data["duplicate"] as? Boolean
+
+        runAfterHook(hooks?.afterPayout, HookResult(ref, status = status), wirePayload, rawPayload)
 
         return PayoutResponse(
             status = status,
@@ -270,6 +346,42 @@ class NylonPayClient(
             duplicate = duplicate,
             data = data,
         )
+    }
+
+    /**
+     * Initiate a payout and return an event-driven [PaymentInstance]
+     * that polls in the background until terminal state (Spec PaymentInstance contract).
+     */
+    @Throws(IllegalArgumentException::class)
+    fun makePayoutAsync(
+        amount: Number,
+        phoneNumber: String,
+        accountHolderName: String,
+        destination: Destination? = null,
+        reference: String? = null,
+        description: String = "Payout",
+        currency: String = "UGX",
+        metadata: Map<String, String>? = null,
+        tags: List<String>? = null,
+        testOutcome: String? = null,
+        prompt: String? = null,
+    ): PaymentInstance {
+        val (finalReference, rawPayload, wirePayload) = preparePayoutWithHooks(
+            amount, phoneNumber, accountHolderName, destination,
+            reference, description, currency, metadata, tags,
+            testOutcome, prompt,
+        )
+
+        return try {
+            val data = executeAction(ACTION_MAKE_PAYOUT, wirePayload)
+            val status = data["status"] as? String ?: "pending"
+            val ref = data["reference"] as? String ?: finalReference
+            runAfterHook(hooks?.afterPayout, HookResult(ref, status = status), wirePayload, rawPayload)
+            newPaymentInstance(ref, status, initialError = null)
+        } catch (ex: NylonPayException) {
+            runAfterHook(hooks?.afterPayout, HookResult(finalReference, error = ex), wirePayload, rawPayload)
+            newPaymentInstance(finalReference, "pending", initialError = ex)
+        }
     }
 
     /**
@@ -291,24 +403,32 @@ class NylonPayClient(
         prompt: String? = null,
         pollDuration: Duration? = maxPollDuration,
     ): TransactionStatus {
-        val (finalReference, operationPayload) = buildPayoutPayload(
+        val (finalReference, rawPayload, wirePayload) = preparePayoutWithHooks(
             amount, phoneNumber, accountHolderName, destination,
             reference, description, currency, metadata, tags,
             testOutcome, prompt,
         )
 
-        val data = executeAction(ACTION_MAKE_PAYOUT_AND_RESOLVE, operationPayload)
-        val status = data["status"] as? String ?: "pending"
-
-        if (isTerminalStatus(status)) {
-            return mapToTransactionStatus(data, finalReference)
+        val data = try {
+            executeAction(ACTION_MAKE_PAYOUT_AND_RESOLVE, wirePayload)
+        } catch (ex: NylonPayException) {
+            runAfterHook(hooks?.afterPayout, HookResult(finalReference, error = ex), wirePayload, rawPayload)
+            throw ex
         }
 
-        return pollUntilTerminal(finalReference, pollDuration)
+        val status = data["status"] as? String ?: "pending"
+        val ref = data["reference"] as? String ?: finalReference
+        runAfterHook(hooks?.afterPayout, HookResult(ref, status = status), wirePayload, rawPayload)
+
+        if (isTerminalStatus(status)) {
+            return mapToTransactionStatus(data, ref)
+        }
+
+        return pollUntilTerminal(ref, pollDuration)
     }
 
     /**
-     * Create a hosted payment invoice link (allows card and mobile money payments).
+     * Create a hosted payment invoice link. Requires Level 2 verification and live keys.
      */
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun createInvoice(
@@ -324,8 +444,9 @@ class NylonPayClient(
         metadata: Map<String, String>? = null,
         tags: List<String>? = null,
     ): InvoiceResponse {
+        validateCurrency(currency)
         val amountInt = requireWholeAmount(amount)
-        if (currency == "UGX" || currency.isBlank()) {
+        if (currency.equals("UGX", ignoreCase = true) || currency.isBlank()) {
             require(amountInt >= 500) { "Collection amount must be at least 500 UGX" }
         } else {
             require(amountInt > 0) { "amount must be a positive integer" }
@@ -349,7 +470,11 @@ class NylonPayClient(
             "_fingerprint" to fingerprint,
         )
         if (!customerName.isNullOrBlank()) payload["customerName"] = customerName
-        if (!customerPhone.isNullOrBlank()) payload["customerPhone"] = normalizePhone(customerPhone, currency)
+        if (!customerPhone.isNullOrBlank()) {
+            val normalizedPhone = normalizePhone(customerPhone, currency)
+            require(isValidPhoneFormat(normalizedPhone)) { "Invalid phone number format: $customerPhone" }
+            payload["customerPhone"] = normalizedPhone
+        }
         if (!description.isNullOrBlank()) payload["description"] = description
         if (!dueDate.isNullOrBlank()) payload["dueDate"] = dueDate
         if (!merchantReference.isNullOrBlank()) payload["merchantReference"] = merchantReference
@@ -369,6 +494,7 @@ class NylonPayClient(
         val id = data["id"] as? String ?: ""
         val invoiceNumber = data["invoiceNumber"] as? String ?: ""
         val paymentLink = data["paymentLink"] as? String ?: ""
+        val url = data["url"] as? String
         val amountStr = data["amount"]?.toString() ?: amountInt.toString()
         val curr = data["currency"] as? String ?: currency
         val status = data["status"] as? String ?: "issued"
@@ -381,11 +507,12 @@ class NylonPayClient(
             currency = curr,
             status = status,
             rawData = data,
+            url = url,
         )
     }
 
     /**
-     * List transactions with optional tag, status, and pagination filters.
+     * List transactions with optional tag, status, type, date, and pagination filters.
      */
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun listTransactions(
@@ -416,11 +543,10 @@ class NylonPayClient(
         val count = (data["count"] as? Number)?.toInt() ?: rawList.size
         val lim = (data["limit"] as? Number)?.toInt() ?: (limit ?: 20)
         val off = (data["offset"] as? Number)?.toInt() ?: (offset ?: 0)
-        @Suppress("UNCHECKED_CAST")
         val resTags = (data["tags"] as? List<*>)?.mapNotNull { it?.toString() } ?: (normTags ?: emptyList())
 
         val summaries = rawList.mapNotNull { item ->
-            val map = item as? Map<String, Any?> ?: return@mapNotNull null
+            val map = item as? Map<*, *> ?: return@mapNotNull null
             TransactionSummary(
                 id = map["id"]?.toString() ?: "",
                 reference = map["reference"]?.toString() ?: "",
@@ -449,9 +575,27 @@ class NylonPayClient(
     /**
      * List transactions carrying a specific tag.
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
-    fun getTransactionsByTag(tag: String, limit: Int? = null, offset: Int? = null): ListTransactionsResponse {
-        return listTransactions(tags = listOf(tag), limit = limit, offset = offset)
+    fun getTransactionsByTag(
+        tag: String,
+        limit: Int? = null,
+        offset: Int? = null,
+        status: String? = null,
+        type: String? = null,
+        createdAfter: String? = null,
+        createdBefore: String? = null,
+    ): ListTransactionsResponse {
+        require(tag.isNotBlank()) { "tag is required" }
+        return listTransactions(
+            tags = listOf(tag),
+            status = status,
+            type = type,
+            limit = limit,
+            offset = offset,
+            createdAfter = createdAfter,
+            createdBefore = createdBefore,
+        )
     }
 
     /**
@@ -464,6 +608,7 @@ class NylonPayClient(
      *   makes every webhook fail verification.
      * @param maxTimestampAgeSeconds Timestamp freshness tolerance (default: 300s / 5min)
      */
+    @JvmOverloads
     fun verifyWebhook(
         rawBody: ByteArray,
         signature: String?,
@@ -472,6 +617,219 @@ class NylonPayClient(
     ): VerificationResult {
         require(webhookSecret.isNotBlank()) { "webhookSecret is required" }
         return NylonPayWebhookVerifier(webhookSecret, maxTimestampAgeSeconds).verify(rawBody, signature)
+    }
+
+    private fun newPaymentInstance(
+        reference: String,
+        initialStatus: String,
+        initialError: NylonPayException?,
+    ): PaymentInstance = PaymentInstance(
+        reference = reference,
+        initialStatus = initialStatus,
+        fetchStatus = { ref -> getStatus(ref) },
+        fetchTransaction = { ref -> getTransaction(reference = ref) },
+        pollInterval = maxPollInterval,
+        maxPollDuration = maxPollDuration,
+        maxPollAttempts = maxPollAttempts,
+        onDelayed = onDelayed,
+        initialError = initialError,
+    )
+
+    private fun prepareCollectWithHooks(
+        amount: Number,
+        phoneNumber: String,
+        reference: String?,
+        customerName: String,
+        customerEmail: String?,
+        description: String,
+        currency: String,
+        method: String,
+        bank: BankDetails?,
+        metadata: Map<String, String>?,
+        tags: List<String>?,
+        testOutcome: String?,
+        prompt: String?,
+        sms: CollectSms?,
+    ): Triple<String, Map<String, Any>, Map<String, Any>> {
+        val (ref, payload) = buildCollectPayload(
+            amount, phoneNumber, reference, customerName, customerEmail,
+            description, currency, method, bank, metadata, tags,
+            testOutcome, prompt, sms,
+        )
+        val rawSnapshot = payload.toMap()
+        val mutated = runBeforeHook(hooks?.beforeCollect, payload)
+        if (mutated == null) {
+            return Triple(ref, rawSnapshot, payload)
+        }
+        val merged = LinkedHashMap<String, Any>(mutated)
+        if (!merged.containsKey("reference") || (merged["reference"] as? String).isNullOrBlank()) {
+            merged["reference"] = ref
+        }
+        val revalidated = revalidateCollectPayload(merged)
+        val finalRef = revalidated["reference"] as String
+        return Triple(finalRef, rawSnapshot, revalidated)
+    }
+
+    private fun preparePayoutWithHooks(
+        amount: Number,
+        phoneNumber: String,
+        accountHolderName: String,
+        destination: Destination?,
+        reference: String?,
+        description: String,
+        currency: String,
+        metadata: Map<String, String>?,
+        tags: List<String>?,
+        testOutcome: String?,
+        prompt: String?,
+    ): Triple<String, Map<String, Any>, Map<String, Any>> {
+        val (ref, payload) = buildPayoutPayload(
+            amount, phoneNumber, accountHolderName, destination,
+            reference, description, currency, metadata, tags,
+            testOutcome, prompt,
+        )
+        val rawSnapshot = payload.toMap()
+        val mutated = runBeforeHook(hooks?.beforePayout, payload)
+        if (mutated == null) {
+            return Triple(ref, rawSnapshot, payload)
+        }
+        val merged = LinkedHashMap<String, Any>(mutated)
+        if (!merged.containsKey("reference") || (merged["reference"] as? String).isNullOrBlank()) {
+            merged["reference"] = ref
+        }
+        val revalidated = revalidatePayoutPayload(merged)
+        val finalRef = revalidated["reference"] as String
+        return Triple(finalRef, rawSnapshot, revalidated)
+    }
+
+    private fun runBeforeHook(
+        hook: SdkHook<(Map<String, Any>) -> Map<String, Any>?>?,
+        payload: Map<String, Any>,
+    ): Map<String, Any>? {
+        if (hook == null || !hook.enabled) return null
+        return try {
+            hook.fn(LinkedHashMap(payload))
+        } catch (ex: Throwable) {
+            runCatching { hook.onError(ex) }
+            null
+        }
+    }
+
+    private fun runAfterHook(
+        hook: SdkHook<(HookResult, AfterHookInput<Map<String, Any>>) -> Unit>?,
+        result: HookResult,
+        wirePayload: Map<String, Any>,
+        rawPayload: Map<String, Any>,
+    ) {
+        if (hook == null || !hook.enabled) return
+        val wireClean = wirePayload.filterKeys { it != "_fingerprint" }
+        val rawClean = rawPayload.filterKeys { it != "_fingerprint" }
+        try {
+            hook.fn(result, AfterHookInput(wire = wireClean, raw = rawClean))
+        } catch (ex: Throwable) {
+            runCatching { hook.onError(ex) }
+        }
+    }
+
+    private fun revalidateCollectPayload(payload: Map<String, Any>): Map<String, Any> {
+        val currency = payload["currency"] as? String ?: "UGX"
+        validateCurrency(currency)
+        val amount = payload["amount"] as? Number ?: throw IllegalArgumentException("amount is required")
+        val amountInt = requireWholeAmount(amount)
+        if (currency.equals("UGX", ignoreCase = true) || currency.isBlank()) {
+            require(amountInt >= 500) { "Collection amount must be at least 500 UGX" }
+        } else {
+            require(amountInt > 0) { "amount must be a positive integer" }
+        }
+        val ref = resolveReference(payload["reference"] as? String)
+        validateTestOutcome(payload["testOutcome"] as? String)
+        validateSandboxPrompt(payload["prompt"] as? String)
+        val desc = payload["description"] as? String ?: ""
+        require(desc.isNotBlank()) { "Description is required" }
+        val method = payload["method"] as? String ?: "mobileMoney"
+        if (method == "bank") {
+            require(payload["bank"] != null) { "bank details are required when method is \"bank\"" }
+        }
+        val customer = (payload["customer"] as? Map<*, *>)
+            ?: throw IllegalArgumentException("customer is required")
+        val custName = customer["name"] as? String ?: ""
+        val custPhone = customer["phoneNumber"] as? String ?: ""
+        require(custName.isNotBlank()) { "Customer name is required" }
+        require(custPhone.isNotBlank()) { "Customer phone number is required" }
+        val normPhone = normalizePhone(custPhone, currency)
+        require(isValidPhoneFormat(normPhone)) { "Invalid phone number format: $custPhone" }
+
+        val result = LinkedHashMap<String, Any>(payload)
+        result["amount"] = amountInt
+        result["reference"] = ref
+        result["_fingerprint"] = fingerprint
+        val updatedCustomer = linkedMapOf<String, Any>(
+            "name" to custName,
+            "phoneNumber" to normPhone,
+        )
+        (customer["email"] as? String)?.takeIf { it.isNotBlank() }?.let { updatedCustomer["email"] = it }
+        result["customer"] = updatedCustomer
+
+        val smsObj = payload["sms"] as? Map<*, *>
+        if (smsObj != null) {
+            val smsMsg = (smsObj["message"] as? String)?.trim() ?: ""
+            require(smsMsg.length in 1..SMS_MESSAGE_MAX_LENGTH) {
+                "sms.message must be 1 to $SMS_MESSAGE_MAX_LENGTH characters"
+            }
+            result["sms"] = linkedMapOf("message" to smsMsg)
+        }
+        return result
+    }
+
+    private fun revalidatePayoutPayload(payload: Map<String, Any>): Map<String, Any> {
+        val currency = payload["currency"] as? String ?: "UGX"
+        validateCurrency(currency)
+        val amount = payload["amount"] as? Number ?: throw IllegalArgumentException("amount is required")
+        val amountInt = requireWholeAmount(amount)
+        if (currency.equals("UGX", ignoreCase = true) || currency.isBlank()) {
+            require(amountInt >= 5000) { "Payout amount must be at least 5000 UGX" }
+        } else {
+            require(amountInt > 0) { "amount must be a positive integer" }
+        }
+        val ref = resolveReference(payload["reference"] as? String)
+        validateTestOutcome(payload["testOutcome"] as? String)
+        validateSandboxPrompt(payload["prompt"] as? String)
+        val desc = payload["description"] as? String ?: ""
+        require(desc.isNotBlank()) { "Description is required" }
+
+        val customer = (payload["customer"] as? Map<*, *>)
+            ?: throw IllegalArgumentException("customer is required")
+        val custName = customer["name"] as? String ?: ""
+        val custPhone = customer["phoneNumber"] as? String ?: ""
+        require(custName.isNotBlank()) { "Customer name is required" }
+        require(custPhone.isNotBlank()) { "Customer phone number is required" }
+        val normCustPhone = normalizePhone(custPhone, currency)
+        require(isValidPhoneFormat(normCustPhone)) { "Invalid phone number format: $custPhone" }
+
+        val dest = (payload["destination"] as? Map<*, *>)
+            ?: throw IllegalArgumentException("destination is required")
+        val holder = dest["accountHolderName"] as? String ?: ""
+        val accNum = dest["accountNumber"] as? String ?: ""
+        val destPhone = dest["phone"] as? String ?: ""
+        require(holder.isNotBlank()) { "destination.accountHolderName is required" }
+        require(accNum.isNotBlank()) { "destination.accountNumber is required" }
+        require(destPhone.isNotBlank()) { "destination.phone is required" }
+        val normDestPhone = normalizePhone(destPhone, currency)
+        require(isValidPhoneFormat(normDestPhone)) { "Invalid phone number format: $destPhone" }
+
+        val result = LinkedHashMap<String, Any>(payload)
+        result["amount"] = amountInt
+        result["reference"] = ref
+        result["_fingerprint"] = fingerprint
+        result["customer"] = linkedMapOf("name" to custName, "phoneNumber" to normCustPhone)
+        val updatedDest = linkedMapOf<String, Any>(
+            "accountHolderName" to holder,
+            "accountNumber" to accNum,
+            "phone" to normDestPhone,
+        )
+        (dest["bankName"] as? String)?.takeIf { it.isNotBlank() }?.let { updatedDest["bankName"] = it }
+        result["destination"] = updatedDest
+        return result
     }
 
     private fun buildCollectPayload(
@@ -490,21 +848,29 @@ class NylonPayClient(
         prompt: String?,
         sms: CollectSms?,
     ): Pair<String, Map<String, Any>> {
+        validateCurrency(currency)
         val amountInt = requireWholeAmount(amount)
-        if (currency == "UGX" || currency.isBlank()) {
+        if (currency.equals("UGX", ignoreCase = true) || currency.isBlank()) {
             require(amountInt >= 500) { "Collection amount must be at least 500 UGX" }
         } else {
             require(amountInt > 0) { "amount must be a positive integer" }
         }
+        validateTestOutcome(testOutcome)
+        validateSandboxPrompt(prompt)
         require(phoneNumber.isNotBlank()) { "Customer phone number is required" }
         require(customerName.isNotBlank()) { "Customer name is required" }
         require(description.isNotBlank()) { "Description is required" }
         if (method == "bank") {
             require(bank != null) { "bank details are required when method is \"bank\"" }
         }
-        if (sms != null) {
+        val trimmedSms = if (sms != null) {
             val trimmed = sms.message.trim()
-            require(trimmed.length in 1..160) { "sms.message must be 1 to 160 characters" }
+            require(trimmed.length in 1..SMS_MESSAGE_MAX_LENGTH) {
+                "sms.message must be 1 to $SMS_MESSAGE_MAX_LENGTH characters"
+            }
+            trimmed
+        } else {
+            null
         }
 
         val normalizedPhone = normalizePhone(phoneNumber, currency)
@@ -542,13 +908,13 @@ class NylonPayClient(
         if (!normTags.isNullOrEmpty()) {
             operationPayload["tags"] = normTags
         }
-        if (sms != null) {
-            operationPayload["sms"] = linkedMapOf("message" to sms.message.trim())
+        if (trimmedSms != null) {
+            operationPayload["sms"] = linkedMapOf("message" to trimmedSms)
         }
-        if (!testOutcome.isNullOrBlank()) {
+        if (testOutcome != null) {
             operationPayload["testOutcome"] = testOutcome
         }
-        if (!prompt.isNullOrBlank()) {
+        if (prompt != null) {
             operationPayload["prompt"] = prompt
         }
 
@@ -568,17 +934,26 @@ class NylonPayClient(
         testOutcome: String?,
         prompt: String?,
     ): Pair<String, Map<String, Any>> {
+        validateCurrency(currency)
         val amountInt = requireWholeAmount(amount)
-        if (currency == "UGX" || currency.isBlank()) {
+        if (currency.equals("UGX", ignoreCase = true) || currency.isBlank()) {
             require(amountInt >= 5000) { "Payout amount must be at least 5000 UGX" }
         } else {
             require(amountInt > 0) { "amount must be a positive integer" }
         }
+        validateTestOutcome(testOutcome)
+        validateSandboxPrompt(prompt)
         require(phoneNumber.isNotBlank()) { "Phone number is required" }
         require(accountHolderName.isNotBlank()) { "Account holder name is required" }
+        require(description.isNotBlank()) { "Description is required" }
 
         val normalizedPhone = normalizePhone(phoneNumber, currency)
         require(isValidPhoneFormat(normalizedPhone)) { "Invalid phone number format: $phoneNumber" }
+
+        val destPhoneRaw = destination?.phone ?: phoneNumber
+        require(destPhoneRaw.isNotBlank()) { "destination.phone is required" }
+        val normalizedDestPhone = normalizePhone(destPhoneRaw, currency)
+        require(isValidPhoneFormat(normalizedDestPhone)) { "Invalid destination phone format: $destPhoneRaw" }
 
         val finalReference = resolveReference(reference)
         val normTags = normalizeTags(tags)
@@ -586,9 +961,7 @@ class NylonPayClient(
         val destMap = linkedMapOf<String, Any>(
             "accountHolderName" to (destination?.accountHolderName ?: accountHolderName),
             "accountNumber" to (destination?.accountNumber ?: normalizedPhone),
-            // The server requires destination.phone on every payout; the
-            // recipient number is the default when no explicit phone is given.
-            "phone" to normalizePhone(destination?.phone ?: phoneNumber, currency),
+            "phone" to normalizedDestPhone,
         )
         if (destination?.bankName != null) {
             destMap["bankName"] = destination.bankName
@@ -613,10 +986,10 @@ class NylonPayClient(
         if (!normTags.isNullOrEmpty()) {
             operationPayload["tags"] = normTags
         }
-        if (!testOutcome.isNullOrBlank()) {
+        if (testOutcome != null) {
             operationPayload["testOutcome"] = testOutcome
         }
-        if (!prompt.isNullOrBlank()) {
+        if (prompt != null) {
             operationPayload["prompt"] = prompt
         }
 
@@ -626,37 +999,165 @@ class NylonPayClient(
     private fun pollUntilTerminal(reference: String, maxDuration: Duration?): TransactionStatus {
         val startTime = System.currentTimeMillis()
         val maxDurationMs = maxDuration?.toMillis()
-        val baseIntervalMs = maxPollInterval.toMillis()
+        val baseIntervalMs = maxPollInterval.toMillis().coerceAtLeast(1L)
+        var attempts = 0
 
         while (true) {
+            if (maxPollAttempts != null && attempts >= maxPollAttempts) {
+                fail(
+                    NylonPayException(
+                        message = "Timed out waiting for the transaction status to update",
+                        category = "timeout",
+                        retryable = true,
+                        explicitReason = "TIMEOUT",
+                    ),
+                )
+            }
             if (maxDurationMs != null && (System.currentTimeMillis() - startTime) >= maxDurationMs) {
-                throw NylonPayException(
-                    message = "Timed out waiting for transaction status to update",
-                    category = "timeout",
-                    retryable = true,
+                fail(
+                    NylonPayException(
+                        message = "Timed out waiting for the transaction status to update",
+                        category = "timeout",
+                        retryable = true,
+                        explicitReason = "TIMEOUT",
+                    ),
                 )
             }
 
+            attempts++
             val status = getStatus(reference)
+            if (status.reference != reference) {
+                fail(
+                    NylonPayException(
+                        message = "Received a status update for a different transaction",
+                        category = "internal",
+                        retryable = false,
+                        explicitReason = "INTERNAL",
+                    ),
+                )
+            }
             if (isTerminalStatus(status.status)) {
                 return try {
-                    getTransaction(reference)
+                    getTransaction(reference = reference)
+                } catch (_: Exception) {
+                    status
+                }
+            }
+            if (status.delayed == true && onDelayed == "return") {
+                return try {
+                    getTransaction(reference = reference)
                 } catch (_: Exception) {
                     status
                 }
             }
 
             val interval = resolvePollInterval(startTime, baseIntervalMs)
-            val jitter = secureRandom.nextInt(250).toLong()
+            val jitterBound = interval.coerceAtMost(250L).toInt().coerceAtLeast(1)
+            val jitter = secureRandom.nextInt(jitterBound).toLong()
             Thread.sleep(interval + jitter)
         }
     }
+
+    private fun probeReachability(): String? {
+        val probeTimeout = Duration.ofMillis(ReachabilityTracker.DEFAULT_PROBE_TIMEOUT_MS)
+        val probeHeaders = mapOf("Content-Type" to "application/json")
+        return try {
+            val statusCode = if (transportOverride != null) {
+                transportOverride!!.invoke(baseUrl, "{}", probeHeaders, probeTimeout).statusCode
+            } else {
+                val request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl))
+                    .timeout(probeTimeout)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8))
+                    .build()
+                httpClient.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()
+            }
+            ReachabilityTracker.classifyHttpStatus(statusCode)
+        } catch (ex: Throwable) {
+            ReachabilityTracker.classifyUnreachable(ex)
+        }
+    }
+
+    private fun reportError(ex: NylonPayException) {
+        val handler = onError ?: return
+        runCatching { handler(ex) }
+    }
+
+    private fun fail(ex: NylonPayException): Nothing {
+        reportError(ex)
+        throw ex
+    }
+
+    private fun executeHttp(
+        bodyString: String,
+        headers: Map<String, String>,
+    ): RawHttpResponse {
+        val override = transportOverride
+        if (override != null) {
+            val resp = override(baseUrl, bodyString, headers, timeout)
+            val contentLength = resp.headers.entries
+                .firstOrNull { it.key.equals("content-length", ignoreCase = true) }
+                ?.value?.toLongOrNull()
+            if (contentLength != null && contentLength > maxResponseBytes) {
+                throw ResponseOversizedException()
+            }
+            if (resp.body.toByteArray(StandardCharsets.UTF_8).size > maxResponseBytes) {
+                throw ResponseOversizedException()
+            }
+            return resp
+        }
+
+        val reqBuilder = HttpRequest.newBuilder()
+            .uri(URI.create(baseUrl))
+            .timeout(timeout)
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        val request = reqBuilder
+            .POST(HttpRequest.BodyPublishers.ofString(bodyString, StandardCharsets.UTF_8))
+            .build()
+
+        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
+        val statusCode = response.statusCode()
+        val declaredLen = response.headers().firstValueAsLong("content-length")
+        if (declaredLen.isPresent && declaredLen.asLong > maxResponseBytes) {
+            runCatching { response.body().close() }
+            throw ResponseOversizedException()
+        }
+
+        // Enforce response size cap while streaming, bounding peak memory even
+        // when the server sends chunked responses with no Content-Length.
+        val responseText = response.body().use { stream ->
+            val buffer = ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val read = stream.read(chunk)
+                if (read < 0) break
+                total += read
+                if (total > maxResponseBytes) {
+                    throw ResponseOversizedException()
+                }
+                buffer.write(chunk, 0, read)
+            }
+            buffer.toString("UTF-8")
+        }
+
+        val flatHeaders = response.headers().map().mapValues { it.value.firstOrNull() ?: "" }
+        return RawHttpResponse(statusCode = statusCode, body = responseText, headers = flatHeaders)
+    }
+
+    private class ResponseOversizedException : RuntimeException("oversized")
 
     @Suppress("UNCHECKED_CAST")
     private fun executeAction(
         action: String,
         payload: Map<String, Any>,
     ): Map<String, Any?> {
+        val blocked = reachability.beforeSend()
+        if (blocked != null) {
+            fail(blocked)
+        }
+
         val envelope = linkedMapOf<String, Any>(
             "intent" to "execute",
             "service" to SDK_SERVICE,
@@ -669,142 +1170,160 @@ class NylonPayClient(
 
         while (true) {
             val headers = buildAuthHeaders(payload)
-            val request = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl))
-                .timeout(timeout)
-                .header("Content-Type", "application/json")
-                .header("x-nylon-key", headers["x-nylon-key"]!!)
-                .header("x-nylon-nonce", headers["x-nylon-nonce"]!!)
-                .header("x-nylon-timestamp", headers["x-nylon-timestamp"]!!)
-                .header("x-nylon-signature", headers["x-nylon-signature"]!!)
-                .POST(HttpRequest.BodyPublishers.ofString(bodyString, StandardCharsets.UTF_8))
-                .build()
 
             try {
-                val request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl))
-                    .timeout(timeout)
-                    .header("Content-Type", "application/json")
-                    .header("x-nylon-key", headers["x-nylon-key"]!!)
-                    .header("x-nylon-nonce", headers["x-nylon-nonce"]!!)
-                    .header("x-nylon-timestamp", headers["x-nylon-timestamp"]!!)
-                    .header("x-nylon-signature", headers["x-nylon-signature"]!!)
-                    // error-code asks the backend to append
-                    // ` -- error-code: <code>` to failures, and to leave it in
-                    // place for this client to parse.
-                    .header("x-nylon-features", "error-code")
-                    .POST(HttpRequest.BodyPublishers.ofString(bodyString, StandardCharsets.UTF_8))
-                    .build()
+                val rawResp = executeHttp(bodyString, headers)
+                val statusCode = rawResp.statusCode
+                val responseText = rawResp.body
 
-                val response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
-                val statusCode = response.statusCode()
+                val gatewayReason = ReachabilityTracker.classifyHttpStatus(statusCode)
+                if (gatewayReason == null) {
+                    reachability.noteUp()
+                }
 
-                // The size cap is applied during the read, against a running
-                // byte count: a Content-Length check cannot bound memory once
-                // the body is already buffered, and is a no-op when the server
-                // sends no length at all (chunked transfer).
-                val responseText = response.body().use { stream ->
-                    val buffer = java.io.ByteArrayOutputStream()
-                    val chunk = ByteArray(8192)
-                    var total = 0L
-                    while (true) {
-                        val read = stream.read(chunk)
-                        if (read < 0) break
-                        total += read
-                        if (total > MAX_RESPONSE_BYTES) {
-                            throw NylonPayException(
-                                message = "Received an invalid response from the server: response size exceeded limit",
-                                category = "internal",
-                                retryable = false,
-                            )
-                        }
-                        buffer.write(chunk, 0, read)
+                if (statusCode !in 200..299) {
+                    if (statusCode in RETRYABLE_STATUS_CODES && attempt < maxRetries) {
+                        val waitMs = calculateBackoff(attempt)
+                        attempt++
+                        Thread.sleep(waitMs)
+                        continue
                     }
-                    buffer.toString("UTF-8")
+
+                    if (gatewayReason != null) {
+                        reachability.noteDown(gatewayReason)
+                        fail(ReachabilityTracker.unreachableException(gatewayReason))
+                    }
+
+                    val errorMessage = try {
+                        val parsedErr = Json.parse(responseText)
+                        (parsedErr["message"] as? String)?.takeIf { it.isNotBlank() } ?: "HTTP $statusCode"
+                    } catch (_: Exception) {
+                        "HTTP $statusCode"
+                    }
+                    val (msg, category, code) = parseErrorCategory(errorMessage, statusCode)
+                    fail(
+                        NylonPayException(
+                            message = msg,
+                            category = category,
+                            retryable = statusCode in RETRYABLE_STATUS_CODES,
+                        ).apply { this.code = code },
+                    )
                 }
 
-                if (statusCode in RETRYABLE_STATUS_CODES && attempt < maxRetries) {
-                    attempt++
-                    Thread.sleep(calculateBackoff(attempt))
-                    continue
-                }
-
+                // HTTP 200: non-JSON or missing `status` is a single non-retryable INTERNAL error.
                 val root = try {
                     Json.parse(responseText)
                 } catch (e: Exception) {
-                    throw NylonPayException(
-                        message = "Invalid JSON response from server (HTTP $statusCode): $responseText",
-                        category = "internal",
-                        retryable = false,
-                        cause = e,
+                    fail(
+                        NylonPayException(
+                            message = "Received an invalid response from the server",
+                            category = "internal",
+                            retryable = false,
+                            explicitReason = "INTERNAL",
+                            cause = e,
+                        ),
+                    )
+                }
+
+                if (!root.containsKey("status")) {
+                    fail(
+                        NylonPayException(
+                            message = "Received an invalid response from the server",
+                            category = "internal",
+                            retryable = false,
+                            explicitReason = "INTERNAL",
+                        ),
                     )
                 }
 
                 val ok = root["status"] as? Boolean ?: false
                 if (!ok) {
-                    val message = root["message"] as? String ?: "Nylon Pay request failed with status $statusCode"
+                    val message = root["message"] as? String ?: "Request failed"
                     val (msg, category, code) = parseErrorCategory(message, statusCode)
-                    throw NylonPayException(
-                        message = msg,
-                        category = category,
-                        retryable = statusCode in RETRYABLE_STATUS_CODES,
-                    ).apply { this.code = code }
+                    fail(
+                        NylonPayException(
+                            message = msg,
+                            category = category,
+                            retryable = false,
+                        ).apply { this.code = code },
+                    )
                 }
 
                 val rawData = root["data"] as? Map<String, Any?> ?: emptyMap()
                 val responseSignature = rawData["_responseSignature"] as? String
 
-                // Fail-closed verification: every authenticated response MUST have a valid response signature
+                // Fail-closed response verification (Spec D15 & D21, Invariants 19, 24, 30).
                 if (responseSignature.isNullOrBlank()) {
-                    throw NylonPayException(
-                        message = "Could not verify the server response: missing signature",
-                        category = "internal",
-                        retryable = false,
+                    fail(
+                        NylonPayException(
+                            message = "Could not verify the server response",
+                            category = "internal",
+                            retryable = false,
+                            explicitReason = "INTERNAL",
+                        ),
                     )
                 }
 
                 val strippedData = rawData.filterKeys { it != "_responseSignature" }
                 if (!verifyResponseSignature(strippedData, responseSignature, apiSecret)) {
-                    throw NylonPayException(
-                        message = "Could not verify the server response signature",
-                        category = "internal",
-                        retryable = false,
+                    fail(
+                        NylonPayException(
+                            message = "Could not verify the server response",
+                            category = "internal",
+                            retryable = false,
+                            explicitReason = "INTERNAL",
+                        ),
                     )
                 }
 
-                // Response Nonce Binding: verify that response echoes our sent request nonce
                 val echoedNonce = strippedData["_requestNonce"] as? String
                 if (echoedNonce != headers["x-nylon-nonce"]) {
-                    throw NylonPayException(
-                        message = "Could not verify the server response: nonce mismatch",
-                        category = "internal",
-                        retryable = false,
+                    fail(
+                        NylonPayException(
+                            message = "Could not verify the server response",
+                            category = "internal",
+                            retryable = false,
+                            explicitReason = "INTERNAL",
+                        ),
                     )
                 }
 
                 return strippedData.filterKeys { it != "_requestNonce" }
+            } catch (_: ResponseOversizedException) {
+                fail(
+                    NylonPayException(
+                        message = "Received an invalid response from the server",
+                        category = "internal",
+                        retryable = false,
+                        explicitReason = "INTERNAL",
+                    ),
+                )
             } catch (ex: NylonPayException) {
                 throw ex
             } catch (ex: Exception) {
                 if (attempt < maxRetries) {
+                    val waitMs = calculateBackoff(attempt)
                     attempt++
-                    Thread.sleep(calculateBackoff(attempt))
+                    Thread.sleep(waitMs)
                     continue
                 }
-                // A DNS or routing failure provably never left this machine,
-                // so it is NETWORK; any other connection break may be either
-                // side of the link, so it reads as the service being down.
-                val text = ex.message ?: ""
-                val offline = text.contains("no such host", true) ||
-                    text.contains("temporary failure in name resolution", true) ||
-                    ex is java.net.UnknownHostException
-                throw NylonPayException(
-                    message = if (offline) "host has no internet connection" else "Nylon Pay services seem to be down",
-                    category = "network",
-                    retryable = true,
-                    explicitReason = if (offline) "NETWORK" else "SERVICES_DOWN",
-                    cause = ex,
-                )
+
+                if (ex is HttpTimeoutException) {
+                    reachability.noteDown(NylonPayException.UNREACHABLE_NYLON_DOWN)
+                    fail(
+                        NylonPayException(
+                            message = "The request timed out",
+                            category = "timeout",
+                            retryable = true,
+                            explicitReason = "TIMEOUT",
+                            cause = ex,
+                        ),
+                    )
+                }
+
+                val downReason = ReachabilityTracker.classifyUnreachable(ex)
+                reachability.noteDown(downReason)
+                fail(ReachabilityTracker.unreachableException(downReason, cause = ex))
             }
         }
     }
@@ -813,18 +1332,26 @@ class NylonPayClient(
         val nonce = generateNonce()
         val timestamp = System.currentTimeMillis().toString()
         val signature = createSignature(fingerprint, nonce, timestamp, payload, apiSecret)
-        return mapOf(
+        return linkedMapOf(
+            "Content-Type" to "application/json",
             "x-nylon-key" to apiKey,
             "x-nylon-nonce" to nonce,
             "x-nylon-timestamp" to timestamp,
             "x-nylon-signature" to signature,
+            "x-nylon-features" to "error-code",
         )
     }
 
     internal fun calculateBackoff(attempt: Int): Long {
         val base = (1L shl attempt) * 1000L
-        val jitter = secureRandom.nextInt(250).toLong()
+        val jitter = secureRandom.nextInt(500).toLong()
         return base + jitter
+    }
+
+    private fun generateNonce(byteLength: Int = 16): String {
+        val bytes = ByteArray(byteLength)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     companion object {
@@ -840,13 +1367,130 @@ class NylonPayClient(
         const val ACTION_LIST_TRANSACTIONS = "sdk-list-transactions"
 
         const val DEFAULT_BASE_URL = "https://api.nylonpay.com/api/services"
+
         /** The original address, still served for old releases. */
         const val LEGACY_BASE_URL = "https://api.nylonpay.nilesquad.com/api/services"
         const val MAX_RESPONSE_BYTES = 10 * 1024 * 1024L // 10 MB
+        const val SMS_MESSAGE_MAX_LENGTH = 160
 
         val RETRYABLE_STATUS_CODES = setOf(408, 429, 500, 502, 503, 504)
         val TERMINAL_STATUSES = setOf("successful", "failed", "cancelled", "completed")
+        val SUPPORTED_CURRENCIES = setOf("USD", "EUR", "GBP", "KES", "UGX", "TZS", "RWF", "CDF", "XAF")
+        val FAILURE_CODES = setOf(
+            "provider_rejection",
+            "customer_timeout",
+            "insufficient_balance",
+            "invalid_number",
+            "internal_error",
+            "limit_exceeded",
+            "cancelled",
+            "pin_invalid",
+            "prompt_expired",
+        )
+        val SANDBOX_TEST_OUTCOMES = setOf("success", "fail") + FAILURE_CODES
+        val SANDBOX_PROMPTS = setOf("pin")
+
         val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\$")
+        private val CANONICAL_HEX_64 = Regex("^[0-9a-f]{64}\$")
+
+        private val instances = ConcurrentHashMap<String, NylonPayClient>()
+
+        private fun cacheKey(apiKey: String, apiSecret: String, baseUrl: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(apiSecret.toByteArray(StandardCharsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(16)
+            return "$apiKey:$baseUrl:$digest"
+        }
+
+        /**
+         * Thread-safe singleton factory (Spec Invariant 27, S13).
+         * Reuses one client per `(apiKey, sha256(apiSecret), baseUrl)` unless `force = true`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun create(
+            apiKey: String,
+            apiSecret: String,
+            baseUrl: String = DEFAULT_BASE_URL,
+            timeout: Duration = Duration.ofSeconds(90),
+            maxRetries: Int = 3,
+            maxPollInterval: Duration = Duration.ofSeconds(2),
+            maxPollDuration: Duration? = null,
+            maxPollAttempts: Int? = null,
+            onDelayed: String = "wait",
+            hooks: SdkHooks? = null,
+            onError: SdkErrorHandler? = null,
+            force: Boolean = false,
+        ): NylonPayClient {
+            // Validate eagerly even on cache hit.
+            require(apiKey.isNotBlank()) { "apiKey is required" }
+            require(apiKey.startsWith("npk_")) { "apiKey must start with \"npk_\"" }
+            require(apiSecret.isNotBlank()) { "apiSecret is required" }
+            require(apiSecret.startsWith("nps_")) { "apiSecret must start with \"nps_\"" }
+
+            val key = cacheKey(apiKey, apiSecret, baseUrl)
+            if (force) {
+                val fresh = NylonPayClient(
+                    apiKey = apiKey,
+                    apiSecret = apiSecret,
+                    baseUrl = baseUrl,
+                    timeout = timeout,
+                    maxRetries = maxRetries,
+                    maxPollInterval = maxPollInterval,
+                    maxPollDuration = maxPollDuration,
+                    maxPollAttempts = maxPollAttempts,
+                    onDelayed = onDelayed,
+                    hooks = hooks,
+                    onError = onError,
+                )
+                instances[key] = fresh
+                return fresh
+            }
+            return instances.computeIfAbsent(key) {
+                NylonPayClient(
+                    apiKey = apiKey,
+                    apiSecret = apiSecret,
+                    baseUrl = baseUrl,
+                    timeout = timeout,
+                    maxRetries = maxRetries,
+                    maxPollInterval = maxPollInterval,
+                    maxPollDuration = maxPollDuration,
+                    maxPollAttempts = maxPollAttempts,
+                    onDelayed = onDelayed,
+                    hooks = hooks,
+                    onError = onError,
+                )
+            }
+        }
+
+        internal fun clearCache() {
+            instances.clear()
+        }
+
+        fun validateCurrency(currency: String) {
+            if (currency.isNotBlank()) {
+                require(currency.uppercase() in SUPPORTED_CURRENCIES) {
+                    "Unsupported currency: $currency"
+                }
+            }
+        }
+
+        fun validateTestOutcome(testOutcome: String?) {
+            if (testOutcome != null) {
+                require(testOutcome in SANDBOX_TEST_OUTCOMES) {
+                    "testOutcome must be \"success\", \"fail\", or a Nylon failure code"
+                }
+            }
+        }
+
+        fun validateSandboxPrompt(prompt: String?) {
+            if (prompt != null) {
+                require(prompt in SANDBOX_PROMPTS) {
+                    "prompt must be \"pin\""
+                }
+            }
+        }
 
         /**
          * Generate HMAC-SHA256 signature for request signing.
@@ -876,15 +1520,19 @@ class NylonPayClient(
         }
 
         /**
-         * Verify server response signature.
+         * Verify server response signature. Enforces canonical 64-character
+         * lowercase hex (Spec Invariant 28, S16) and constant-time comparison.
          */
         fun verifyResponseSignature(data: Any, signature: String, secret: String): Boolean {
+            if (!CANONICAL_HEX_64.matches(signature)) {
+                return false
+            }
             val canonical = Json.serialize(data)
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
             val expected = mac.doFinal(canonical.toByteArray(StandardCharsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
-            return constantTimeEquals(expected, signature.trim())
+            return constantTimeEquals(expected, signature)
         }
 
         /**
@@ -905,9 +1553,8 @@ class NylonPayClient(
          * Normalize a phone number to international digits without a leading
          * "+". Strips whitespace and a leading "+", then expands local
          * numbers: leading "0" with 10 digits takes the currency's dial code,
-         * and a bare 9-digit number (typed without its 0) takes it too — so a
-         * Republic of Congo local keeps its 0 (061234567 with XAF becomes
-         * 242061234567). International numbers pass through.
+         * and a bare 9-digit number takes it too (Republic of Congo locals keep
+         * their leading 0: `061234567` with XAF becomes `242061234567`).
          */
         fun normalizePhone(phone: String, currency: String = "UGX"): String {
             var normalized = phone.replace(Regex("\\s+"), "").removePrefix("+")
@@ -990,11 +1637,9 @@ class NylonPayClient(
             val delayed = data["delayed"] as? Boolean
             val createdAt = data["createdAt"] as? String
             val updatedAt = data["updatedAt"] as? String
-            @Suppress("UNCHECKED_CAST")
-            val metadata = (data["metadata"] as? Map<String, Any?>)?.mapNotNull { (k, v) ->
-                if (v != null) k to v.toString() else null
+            val metadata = (data["metadata"] as? Map<*, *>)?.mapNotNull { (k, v) ->
+                if (k != null && v != null) k.toString() to v.toString() else null
             }?.toMap() ?: emptyMap()
-            @Suppress("UNCHECKED_CAST")
             val tags = (data["tags"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
 
             return TransactionStatus(
@@ -1023,14 +1668,6 @@ class NylonPayClient(
             )
         }
 
-        /**
-         * Split the backend's machine-readable tail off a failure message.
-         * The tail is ` -- error-type: <category>` optionally followed by
-         * ` -- error-code: <code>` (sent when the client advertises the
-         * error-code feature). The tail group must be optional: an anchored
-         * category-only pattern matches nothing once a code follows, and every
-         * error would degrade to internal, losing the real category.
-         */
         internal fun parseErrorCategory(message: String, statusCode: Int): Triple<String, String, String?> {
             val errorTypeSuffix = Regex(
                 "^(.*?)\\s*--\\s*error-type:\\s*([a-z_]+)(?:\\s*--\\s*error-code:\\s*([a-z0-9_]+))?\\s*$",
@@ -1041,7 +1678,9 @@ class NylonPayClient(
                 val cleanMessage = match.groupValues[1]
                 val category = match.groupValues[2].lowercase()
                 val code = match.groupValues[3].ifBlank { null }
-                return Triple(cleanMessage, category, code)
+                if (category in NylonPayException.CATEGORY_TO_REASON) {
+                    return Triple(cleanMessage, category, code)
+                }
             }
             val defaultCategory = when (statusCode) {
                 408 -> "timeout"
@@ -1062,25 +1701,21 @@ class NylonPayClient(
             return result == 0
         }
 
-        private fun generateFingerprint(): String {
+        /**
+         * Stable 64-char lowercase hex fingerprint matching Spec D4
+         * (`type|platform|arch|release|hostname`, no language/runtime version).
+         */
+        internal fun generateFingerprint(): String {
+            val osName = System.getProperty("os.name", "unknown")
             val components = listOf(
-                "type:${System.getProperty("os.name", "unknown")}",
-                "platform:${System.getProperty("os.name", "unknown")} ${System.getProperty("os.version", "")}",
+                "type:$osName",
+                "platform:${osName.lowercase()}",
                 "arch:${System.getProperty("os.arch", "unknown")}",
                 "release:${System.getProperty("os.version", "unknown")}",
                 "hostname:${runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("unknown")}",
-                "java:${System.getProperty("java.version", "unknown")}",
-                "implementation:Kotlin",
             ).joinToString("|")
             val digest = MessageDigest.getInstance("SHA-256").digest(components.toByteArray(StandardCharsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
         }
     }
-
-    private fun generateNonce(byteLength: Int = 16): String {
-        val bytes = ByteArray(byteLength)
-        secureRandom.nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
 }
-
