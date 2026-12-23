@@ -275,4 +275,32 @@ class SecurityTest {
         assertEquals(expectedInner, capturedHeaders["x-nylon-signature"])
         assertTrue(capturedHeaders["x-nylon-signature"] != overEnvelope)
     }
+
+    @Test
+    fun `v2 HMAC-SHA-512 request signing, response verification, and webhook verification`() {
+        val secret = "nps_v2_pq_secret"
+        val sigV2 = NylonPayClient.createSignatureV2(
+            fingerprint = "f".repeat(64),
+            nonce = "n1",
+            timestamp = "1718976000000",
+            payload = mapOf("amount" to 5000, "currency" to "UGX"),
+            secret = secret,
+        )
+        assertEquals(128, sigV2.length)
+
+        val responseData = mapOf("ok" to true, "amount" to 5000)
+        val mac = javax.crypto.Mac.getInstance("HmacSHA512")
+        mac.init(javax.crypto.spec.SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA512"))
+        val respSigV2 = mac.doFinal(Json.serialize(responseData).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertTrue(NylonPayClient.verifyResponseSignature(responseData, respSigV2, secret))
+        assertFalse(NylonPayClient.verifyResponseSignature(responseData, respSigV2.uppercase(), secret))
+
+        val rawWebhook = """{"delivery_id":"d1","event":"transaction.successful","timestamp":"${java.time.Instant.now()}"}""".toByteArray(Charsets.UTF_8)
+        val whSigV2 = NylonPayClient.createWebhookSignatureV2(rawWebhook, webhookSecret)
+        assertEquals(128, whSigV2.length)
+        val verifier = NylonPayWebhookVerifier(webhookSecret)
+        assertTrue(verifier.verify(rawWebhook, whSigV2).valid)
+        assertFalse(verifier.verify(rawWebhook, whSigV2.uppercase()).valid)
+    }
 }

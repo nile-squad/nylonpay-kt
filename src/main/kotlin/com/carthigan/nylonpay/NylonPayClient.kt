@@ -1391,7 +1391,8 @@ class NylonPayClient @JvmOverloads constructor(
         val SANDBOX_PROMPTS = setOf("pin")
 
         val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\$")
-        private val CANONICAL_HEX_64 = Regex("^[0-9a-f]{64}\$")
+        internal val CANONICAL_HEX_64 = Regex("^[0-9a-f]{64}\$")
+        internal val CANONICAL_HEX_128 = Regex("^[0-9a-f]{128}\$")
 
         private val instances = ConcurrentHashMap<String, NylonPayClient>()
 
@@ -1502,10 +1503,34 @@ class NylonPayClient @JvmOverloads constructor(
             payload: Any,
             secret: String,
         ): String {
+            return createSignatureWithAlgorithm(fingerprint, nonce, timestamp, payload, secret, "HmacSHA256")
+        }
+
+        /**
+         * Generate post-quantum-aligned HMAC-SHA-512 (v2, 128 lowercase hex) signature for request signing.
+         */
+        fun createSignatureV2(
+            fingerprint: String,
+            nonce: String,
+            timestamp: String,
+            payload: Any,
+            secret: String,
+        ): String {
+            return createSignatureWithAlgorithm(fingerprint, nonce, timestamp, payload, secret, "HmacSHA512")
+        }
+
+        private fun createSignatureWithAlgorithm(
+            fingerprint: String,
+            nonce: String,
+            timestamp: String,
+            payload: Any,
+            secret: String,
+            algorithm: String,
+        ): String {
             val canonical = Json.serialize(payload)
             val sigPayload = "$fingerprint.$nonce.$timestamp.$canonical"
-            val mac = Mac.getInstance("HmacSHA256")
-            mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+            val mac = Mac.getInstance(algorithm)
+            mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), algorithm))
             return mac.doFinal(sigPayload.toByteArray(StandardCharsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
         }
@@ -1520,16 +1545,28 @@ class NylonPayClient @JvmOverloads constructor(
         }
 
         /**
-         * Verify server response signature. Enforces canonical 64-character
-         * lowercase hex (Spec Invariant 28, S16) and constant-time comparison.
+         * Generate v2 webhook verification signature (HMAC-SHA-512 over raw body bytes).
+         */
+        fun createWebhookSignatureV2(rawBody: ByteArray, secret: String): String {
+            val mac = Mac.getInstance("HmacSHA512")
+            mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA512"))
+            return mac.doFinal(rawBody).joinToString("") { "%02x".format(it) }
+        }
+
+        /**
+         * Verify server response signature. Supports both 128-char lowercase hex
+         * HMAC-SHA-512 (v2) and 64-char lowercase hex HMAC-SHA-256 (v1) with
+         * constant-time comparison (Spec Invariant 28, S16).
          */
         fun verifyResponseSignature(data: Any, signature: String, secret: String): Boolean {
-            if (!CANONICAL_HEX_64.matches(signature)) {
-                return false
+            val algorithm = when {
+                CANONICAL_HEX_128.matches(signature) -> "HmacSHA512"
+                CANONICAL_HEX_64.matches(signature) -> "HmacSHA256"
+                else -> return false
             }
             val canonical = Json.serialize(data)
-            val mac = Mac.getInstance("HmacSHA256")
-            mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+            val mac = Mac.getInstance(algorithm)
+            mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), algorithm))
             val expected = mac.doFinal(canonical.toByteArray(StandardCharsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
             return constantTimeEquals(expected, signature)
