@@ -26,8 +26,9 @@ dependencies on JVM 11+.
   `listTransactions`, and `getTransactionsByTag`.
 - **Phone Verification:** Pre-validate accounts and retrieve registered names
   (`verifyPhone` with optional `purpose`).
-- **Webhook Verification:** Constant-time HMAC-SHA256 verification over raw
-  bytes, canonical lowercase-hex enforcement, and timestamp replay protection.
+- **Webhook Verification:** Constant-time dual HMAC-SHA-512 (v2, 128 lowercase
+  hex) and HMAC-SHA-256 (v1, 64 lowercase hex) verification over raw bytes,
+  canonical lowercase-hex enforcement, and timestamp replay protection.
 - **Security & Reliability:** RFC 8785 (JCS) request signing (V1-V7), fail-closed
   response signature and `_requestNonce` binding, streaming 10 MB response cap,
   exponential backoff with fresh per-attempt signing, reachability tracker
@@ -46,7 +47,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.nile-squad:nylonpay-kt:<version>")
+    implementation("com.github.nile-squad:nylonpay-kt:v1.1.0")
 }
 ```
 
@@ -63,7 +64,7 @@ dependencies {
 <dependency>
     <groupId>com.github.nile-squad</groupId>
     <artifactId>nylonpay-kt</artifactId>
-    <version>VERSION</version>
+    <version>v1.1.0</version>
 </dependency>
 ```
 

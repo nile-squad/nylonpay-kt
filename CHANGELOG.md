@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.1.0] - 2026-12-23
 
 ### Fixed
 
@@ -52,6 +52,7 @@
   `onDelayed` configuration.
 - Canonical Security Test suite (`SecurityTest`, S1-S21), Integration Test
   suite (`IntegrationTest`, I1-I19), `SKILL.md`, and `LICENSE`.
+- Dual HMAC-SHA-512 (v2, 128 lowercase hex) and HMAC-SHA-256 (v1, 64 lowercase hex) verification for API responses and webhooks, plus `jitpack.yml` (`openjdk21`) for JitPack builds.
 
 ### Fixed (Spec 2.9.1 parity)
 

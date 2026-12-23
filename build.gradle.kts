@@ -4,8 +4,12 @@ plugins {
     `maven-publish`
 }
 
-group = "com.github.nile-squad"
-version = "1.0.0"
+if (project.group.toString().isBlank()) {
+    group = "com.github.nile-squad"
+}
+if (project.version == "unspecified") {
+    version = "1.1.0"
+}
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -37,13 +41,13 @@ publishing {
     publications {
         create<MavenPublication>("mavenJava") {
             from(components["java"])
-            groupId = "com.github.nile-squad"
+            groupId = project.group.toString()
             artifactId = "nylonpay-kt"
-            version = "1.0.0"
+            version = project.version.toString()
 
             pom {
                 name.set("Nylon Pay Kotlin & Java SDK")
-                description.set("Official Kotlin & Java SDK for the Nylon Pay payment API (Uganda mobile money)")
+                description.set("Official Kotlin & Java SDK for the Nylon Pay payment platform")
                 url.set("https://github.com/nile-squad/nylonpay-kt")
                 licenses {
                     license {
