@@ -37,7 +37,7 @@ internal object Json {
             val sorted = TreeMap<String, Any?>(compareBy { it })
             value.forEach { (k, v) -> if (k != null) sorted[k.toString()] = v }
             sorted.entries.joinToString(",", "{", "}") { (k, v) ->
-                "\"${k}\":${serialize(v)}"
+                "${serialize(k)}:${serialize(v)}"
             }
         }
         is Collection<*> -> value.joinToString(",", "[", "]") { serialize(it) }

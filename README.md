@@ -3,29 +3,42 @@
 [![JitPack](https://jitpack.io/v/nile-squad/nylonpay-kt.svg)](https://jitpack.io/#nile-squad/nylonpay-kt)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Official Kotlin & Java SDK for the [Nylon Pay](https://nylonpay.nilesquad.com) mobile money payment API (Uganda mobile money: MTN MoMo & Airtel Money).
+Official Kotlin & Java SDK for the [Nylon Pay](https://nylonpay.com) payment
+platform (mobile money and bank transfers across Uganda, Kenya, Tanzania,
+Rwanda, DR Congo, and Republic of Congo).
+
+Implements the Nylon Pay SDK Spec (v2.9.1) with zero third-party runtime
+dependencies on JVM 11+.
 
 ## Features
 
-- **Collect Payments** — Mobile money collections (MTN / Airtel) and bank collections
-- **Blocking Resolve** — `collectPaymentAndResolve` & `makePayoutAndResolve` with adaptive polling until terminal state
-- **Payouts & Withdrawals** — Mobile money and bank disbursement / transfers to customer accounts
-- **Hosted Invoices** — Create payment links for card and mobile money checkout flows
-- **Transaction Queries & Tag Filtering** — Query payments by reference or database ID, list transactions by tags and date range
-- **Phone Verification** — Validate mobile money registered phone numbers and registered customer names
-- **Webhook Verification** — Constant-time HMAC-SHA256 signature check, delivery ID tracking, and timestamp replay protection
-- **Deterministic Request Signing (RFC 8785 / JCS)** — Canonical Unicode code-point key ordering + HMAC-SHA256 headers (`x-nylon-key`, `x-nylon-nonce`, `x-nylon-timestamp`, `x-nylon-signature`)
-- **Response Nonce Binding & Integrity** — Rejects replayed responses and validates server `_responseSignature` fail-closed
-- **Smart Retries** — Automatic exponential backoff + jitter for transient network/server glitches
-- **Zero External Dependencies** — Uses only Java 11+ standard library (`java.net.http`, `javax.crypto`, `java.time`)
-
----
+- **Collect Payments:** Mobile money and bank collections, with optional custom
+  success SMS (`CollectSms`), sandbox `testOutcome`, and sandbox `prompt = "pin"`.
+- **Event-Driven `PaymentInstance` & Blocking Resolve:** `collectPaymentAsync` /
+  `makePayoutAsync` (`on`, `once`, `off`, `waitForCompletion`, `close`) plus
+  `collectPaymentAndResolve` / `makePayoutAndResolve` with adaptive polling and
+  `onDelayed = "wait" | "return"`.
+- **Payouts & Withdrawals:** Mobile money and bank disbursements across all
+  supported markets.
+- **Hosted Invoices:** Create hosted payment links (`createInvoice`, live-mode
+  only, Level 2 verification required).
+- **Transaction Queries & Tag Filtering:** `getStatus`, `getTransaction`,
+  `listTransactions`, and `getTransactionsByTag`.
+- **Phone Verification:** Pre-validate accounts and retrieve registered names
+  (`verifyPhone` with optional `purpose`).
+- **Webhook Verification:** Constant-time HMAC-SHA256 verification over raw
+  bytes, canonical lowercase-hex enforcement, and timestamp replay protection.
+- **Security & Reliability:** RFC 8785 (JCS) request signing (V1-V7), fail-closed
+  response signature and `_requestNonce` binding, streaming 10 MB response cap,
+  exponential backoff with fresh per-attempt signing, reachability tracker
+  (5-minute freshness, 15-second down re-check pause), global `onError` handler,
+  lifecycle hooks (`SdkHooks`), and thread-safe singleton factory
+  (`NylonPayClient.create`).
 
 ## Installation
 
-### Option 1: JitPack (Recommended)
+### Gradle (Kotlin DSL)
 
-#### Gradle (Kotlin DSL)
 ```kotlin
 repositories {
     mavenCentral()
@@ -33,23 +46,12 @@ repositories {
 }
 
 dependencies {
-    implementation("com.github.nile-squad:nylonpay-kt:1.0.0")
+    implementation("com.github.nile-squad:nylonpay-kt:<version>")
 }
 ```
 
-#### Gradle (Groovy)
-```groovy
-repositories {
-    mavenCentral()
-    maven { url 'https://jitpack.io' }
-}
+### Maven (`pom.xml`)
 
-dependencies {
-    implementation 'com.github.nile-squad:nylonpay-kt:1.0.0'
-}
-```
-
-#### Maven (`pom.xml`)
 ```xml
 <repositories>
     <repository>
@@ -61,191 +63,131 @@ dependencies {
 <dependency>
     <groupId>com.github.nile-squad</groupId>
     <artifactId>nylonpay-kt</artifactId>
-    <version>1.0.0</version>
+    <version>VERSION</version>
 </dependency>
 ```
-
----
 
 ## Quick Start (Kotlin)
 
 ```kotlin
+import com.carthigan.nylonpay.CollectSms
 import com.carthigan.nylonpay.NylonPayClient
+import com.carthigan.nylonpay.PaymentEvent
 
-val client = NylonPayClient(
-    apiKey = "npk_your_api_key",
-    apiSecret = "nps_your_api_secret",
+val client = NylonPayClient.create(
+    apiKey = System.getenv("NYLONPAY_API_KEY"),       // npk_...
+    apiSecret = System.getenv("NYLONPAY_API_SECRET"), // nps_...
+    onError = { err ->
+        if (err.reason == "SERVICES_DOWN") {
+            println("Nylon Pay unavailable: ${err.message}")
+        }
+    },
 )
 
-// 1. Collect Mobile Money Payment (Fire-and-forget for webhook flows)
-val payment = client.collectPayment(
-    amount = 5000,
-    phoneNumber = "0700000000", // Automatically normalized to 256700000000
-    customerName = "John Doe",
-    description = "Order #1234",
-    tags = listOf("checkout", "mobile"),
-)
-println("Status: ${payment.status}")       // "pending"
-println("Reference: ${payment.reference}") // UUID reference to track payment
-
-// 2. Or Collect & Block Until Terminal State (Success, Failed, Cancelled)
+// 1. Collect & block until terminal state
 val resolvedTx = client.collectPaymentAndResolve(
     amount = 5000,
-    phoneNumber = "0700000000",
+    currency = "UGX",
+    phoneNumber = "0700000000", // Normalized by currency (UGX 256, KES 254, XAF 242, etc.)
     customerName = "John Doe",
     description = "Quick checkout",
+    sms = CollectSms("Thanks for paying Order #1234."),
 )
-println("Final status: ${resolvedTx.status}") // "successful" / "failed"
+println("Final status: ${resolvedTx.status}")
 
-// 3. Make a Payout / Disbursement (Min: 5,000 UGX)
+// 2. Event-driven collection via PaymentInstance
+val instance = client.collectPaymentAsync(
+    amount = 5000,
+    currency = "UGX",
+    phoneNumber = "0700000000",
+    customerName = "John Doe",
+    description = "Order #1234",
+)
+instance
+    .on(PaymentEvent.PROCESSING) { println("In flight: ${it.reference}") }
+    .on(PaymentEvent.SUCCESS) { println("Paid: ${it.transaction?.id}") }
+    .on(PaymentEvent.ERROR) { println("Error [${it.reason}]: ${it.error}") }
+val completed = instance.waitForCompletion()
+
+// 3. Make a payout (minimum 5,000 UGX; other markets have no Nylon floor)
 val payout = client.makePayout(
     amount = 50000,
+    currency = "UGX",
     phoneNumber = "0770000000",
     accountHolderName = "Jane Doe",
-    description = "Reward Payout",
+    description = "Reward payout",
 )
-println("Payout Reference: ${payout.reference}")
+println("Payout reference: ${payout.reference}")
 
-// 4. Create a Hosted Payment Invoice (Card & Mobile Money)
+// 4. Create a hosted invoice (live mode, Level 2 verification)
 val invoice = client.createInvoice(
     amount = 25000,
+    currency = "UGX",
     customerEmail = "customer@example.com",
     customerName = "Alice",
-    description = "Monthly Subscription",
+    description = "Monthly subscription",
 )
-println("Send payment link to customer: ${invoice.paymentLink}")
+println("Payment link: ${invoice.paymentLink}")
 ```
-
----
-
-## Quick Start (Java)
-
-```java
-import com.carthigan.nylonpay.NylonPayClient;
-import com.carthigan.nylonpay.PaymentResponse;
-import com.carthigan.nylonpay.TransactionStatus;
-
-public class Main {
-    public static void main(String[] args) {
-        NylonPayClient client = new NylonPayClient(
-            "npk_your_api_key",
-            "nps_your_api_secret"
-        );
-
-        PaymentResponse response = client.collectPayment(
-            5000,
-            "0700000000",
-            null, // auto-generates UUID
-            "John Doe",
-            null, // customerEmail
-            "Order #1234",
-            "UGX",
-            "mobileMoney",
-            null, // bank details
-            null, // metadata
-            null  // tags
-        );
-
-        System.out.println("Status: " + response.getStatus());
-        System.out.println("Reference: " + response.getReference());
-    }
-}
-```
-
----
 
 ## Webhook Verification
-
-Verify webhook callbacks from Nylon Pay safely with constant-time HMAC-SHA256 signature verification and timestamp freshness validation:
 
 ```kotlin
 import com.carthigan.nylonpay.NylonPayWebhookVerifier
 
 val verifier = NylonPayWebhookVerifier(
-    webhookSecret = "nps_your_webhook_secret", // from Nylon Pay dashboard
-    maxTimestampAgeSeconds = 300L,              // 5 minutes replay tolerance (pass -1L to disable)
+    webhookSecret = System.getenv("NYLONPAY_WEBHOOK_SECRET"), // NOT apiSecret
+    maxTimestampAgeSeconds = 300L,
 )
 
-// In your HTTP webhook handler:
-val signature = request.headers["x-nylon-signature"]
-val rawBodyBytes = request.receiveChannel().toByteArray()
-
-val result = verifier.verify(rawBodyBytes, signature)
-
+val result = verifier.verify(rawBodyBytes, request.headers["x-nylon-signature"])
 if (result.valid) {
-    val deliveryId = result.deliveryId // Use for idempotency / deduplication
-    // Process the successful payment in your database
-} else {
-    // Reject request: 400 Bad Request or 401 Unauthorized
-    println("Webhook validation failed: ${result.error}")
+    val deliveryId = result.deliveryId
+    // Handle idempotently
 }
 ```
 
-> **Note on replay tolerance:** `maxTimestampAgeSeconds = 0L` enforces **zero tolerance** (maximum strictness). To explicitly disable the freshness check, pass `NylonPayWebhookVerifier.DISABLE_FRESHNESS_CHECK` (`-1L`).
+`maxTimestampAgeSeconds = 0L` enforces zero seconds of tolerance (maximum
+strictness). Pass `NylonPayWebhookVerifier.DISABLE_FRESHNESS_CHECK` (`-1L`) to
+opt out deliberately.
 
----
+## Supported Currencies
+
+Live payment currencies: `UGX`, `KES`, `TZS`, `RWF`, `CDF`, and `XAF` (also
+accepts `USD`, `EUR`, `GBP`). Local phone numbers are normalized using the
+payment currency's dial code (`UGX: 256`, `KES: 254`, `TZS: 255`, `RWF: 250`,
+`CDF: 243`, `XAF: 242` keeping its leading `0`).
 
 ## Configuration Options
 
-```kotlin
-val client = NylonPayClient(
-    apiKey = "npk_...",
-    apiSecret = "nps_...",
-    baseUrl = "https://api.nylonpay.nilesquad.com/api/services", // Optional custom endpoint
-    timeout = Duration.ofSeconds(90),                           // Optional timeout (covers inline resolve)
-    maxRetries = 3,                                             // Auto-retry transient errors
-    maxPollInterval = Duration.ofSeconds(2),                    // Base polling interval
-    maxPollDuration = null,                                     // Optional total polling cap
-)
-```
-
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `apiKey` | String | *Required* | API Key starting with `npk_` |
-| `apiSecret` | String | *Required* | API Secret starting with `nps_` |
-| `baseUrl` | String | `https://api.nylonpay.nilesquad.com/api/services` | Base URL for API calls |
-| `timeout` | Duration | `90s` | HTTP connection & read timeout |
-| `maxRetries` | Int | `3` | Number of automatic retries on network/server errors (408, 429, 5xx) |
-| `maxPollInterval` | Duration | `2s` | Initial polling interval for resolve operations |
-| `maxPollDuration` | Duration? | `null` | Optional timeout cap on resolve polling (null = wait until terminal) |
-
----
-
-## API Methods
-
-| Method | Description |
-|---|---|
-| `collectPayment(...)` | Initiate a mobile money or bank collection (returns immediate `PaymentResponse`) |
-| `collectPaymentAndResolve(...)` | Initiate collection and block until terminal state (`successful`, `failed`, `cancelled`) |
-| `makePayout(...)` | Disburse money to customer mobile money or bank account |
-| `makePayoutAndResolve(...)` | Initiate payout and block until terminal state |
-| `getStatus(reference)` | Fetch current lightweight transaction status |
-| `getTransaction(reference?, id?)` | Fetch full transaction details by reference UUID or transaction ID |
-| `createInvoice(...)` | Create a hosted payment invoice link (supports card & mobile money) |
-| `listTransactions(...)` | Query transactions by tags, status, type, and date range with pagination |
-| `getTransactionsByTag(tag, ...)` | Query transactions associated with a specific tag |
-| `verifyPhone(phoneNumber)` | Verify mobile money account validity and registered customer name |
-| `verifyWebhook(rawBody, signature, tolerance?)` | Verify incoming webhook payload authenticity and freshness |
-
----
+| `apiKey` | `String` | Required | API key starting with `npk_` |
+| `apiSecret` | `String` | Required | API secret starting with `nps_` |
+| `baseUrl` | `String` | `https://api.nylonpay.com/api/services` | `NylonPayClient.LEGACY_BASE_URL` also exported |
+| `timeout` | `Duration` | `90s` | Per-attempt HTTP timeout |
+| `maxRetries` | `Int` | `3` | Automatic retries on 408, 429, 5xx, network errors |
+| `maxPollInterval` | `Duration` | `2s` | Base polling interval (doubles up to 15s) |
+| `maxPollDuration` | `Duration?` | `null` | Optional polling time cap (`null` = poll until terminal) |
+| `maxPollAttempts` | `Int?` | `null` | Optional poll count cap (`null` = poll until terminal) |
+| `onDelayed` | `String` | `"wait"` | `"wait"` or `"return"` when `delayed = true` |
+| `hooks` | `SdkHooks?` | `null` | `beforeCollect`, `afterCollect`, `beforePayout`, `afterPayout` |
+| `onError` | `SdkErrorHandler?` | `null` | Global error handler invoked once per final error |
 
 ## Error Handling
 
-The SDK throws `NylonPayException` with detailed error categorization:
+Branch on `NylonPayException.reason` (ALL-CAPS): `AUTH`, `VALIDATION`, `LIMIT`,
+`RATE_LIMIT`, `ACCOUNT`, `PROVIDER`, `DUPLICATE`, `NOT_FOUND`, `INTERNAL`,
+`NETWORK`, `SERVICES_DOWN`, `TIMEOUT`. `category` and `code` remain available.
 
 ```kotlin
 try {
-    val res = client.collectPayment(500, "0700000000")
+    client.collectPayment(500, "0700000000")
 } catch (e: NylonPayException) {
-    println("Error: ${e.message}")
-    println("Category: ${e.category}")   // "validation", "auth", "limit", "rate_limit", "network", "timeout", "internal"
-    println("Retryable: ${e.retryable}") // true if safe to retry
+    println("Reason: ${e.reason}, retryable=${e.retryable}, message=${e.message}")
 }
 ```
 
----
-
 ## License
 
-MIT License. Copyright (c) 2026 Nile Squad.
-
+MIT License. See [LICENSE](./LICENSE).

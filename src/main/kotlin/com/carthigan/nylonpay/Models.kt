@@ -4,7 +4,7 @@ package com.carthigan.nylonpay
  * Response from a collect payment request.
  */
 data class PaymentResponse(
-    /** Payment status: "pending", "successful", "failed", "processing", "cancelled" */
+    /** Payment status: "pending", "successful", "failed", "processing", "on_hold", "cancelled" */
     val status: String,
     /** Nylon Pay reference ID (UUID) */
     val reference: String,
@@ -20,7 +20,7 @@ data class PaymentResponse(
  * Response from a payout (withdrawal / disbursement) request.
  */
 data class PayoutResponse(
-    /** Payout status: "pending", "successful", "failed", "processing", "on_hold" */
+    /** Payout status: "pending", "successful", "failed", "processing", "on_hold", "cancelled" */
     val status: String,
     /** Nylon Pay reference ID (UUID) */
     val reference: String,
@@ -66,7 +66,7 @@ data class InvoiceItem(
 data class InvoiceResponse(
     /** Invoice UUID */
     val id: String,
-    /** Human-readable invoice number */
+    /** Human-readable invoice number (empty string when null on the wire) */
     val invoiceNumber: String,
     /** Direct hosted payment URL to share with the customer */
     val paymentLink: String,
@@ -78,6 +78,8 @@ data class InvoiceResponse(
     val status: String,
     /** Raw response data from the API */
     val rawData: Map<String, Any?> = emptyMap(),
+    /** Deprecated alias of paymentLink kept during transition window */
+    val url: String? = null,
 )
 
 /**
@@ -121,7 +123,7 @@ data class TransactionStatus(
     val id: String? = null,
     /** Transaction amount in smallest currency unit */
     val amount: Long? = null,
-    /** Currency (e.g. "UGX", "USD", "KES") */
+    /** Currency (e.g. "UGX", "KES", "TZS", "RWF", "CDF", "XAF") */
     val currency: String? = null,
     /** Transaction type: "collection", "payout", etc. */
     val type: String? = null,
@@ -191,9 +193,9 @@ data class VerificationResult(
  * Exception thrown when Nylon Pay API returns an error or request fails.
  *
  * @param message Human-readable error message
- * @param category Error category (e.g. "validation", "auth", "limit", "rate_limit", "network", "timeout", "internal")
+ * @param category Deprecated lowercase error category alias
  * @param retryable Whether the request can be retried safely
- * @param explicitReason Optional ALL-CAPS reason override, for cases the category alone cannot express (NETWORK vs SERVICES_DOWN)
+ * @param explicitReason Optional ALL-CAPS reason override (e.g. NETWORK vs SERVICES_DOWN)
  * @param cause Underlying exception if applicable
  */
 class NylonPayException(
@@ -206,9 +208,13 @@ class NylonPayException(
 
     /**
      * Optional machine code the backend appends after the category
-     * (` -- error-code: <code>`), present only when the backend sent one.
+     * (` -- error-code: <code>`), or `"unreachable"` on NETWORK/SERVICES_DOWN.
      */
-    var code: String? = null
+    var code: String? = if (explicitReason == "NETWORK" || explicitReason == "SERVICES_DOWN") {
+        UNREACHABLE_CODE
+    } else {
+        null
+    }
 
     /**
      * The ALL-CAPS reason merchants branch on (AUTH, VALIDATION, RATE_LIMIT,
@@ -220,6 +226,10 @@ class NylonPayException(
         get() = explicitReason ?: category?.let { CATEGORY_TO_REASON[it.lowercase()] }
 
     companion object {
+        const val UNREACHABLE_CODE = "unreachable"
+        const val UNREACHABLE_HOST_OFFLINE = "host has no internet connection"
+        const val UNREACHABLE_NYLON_DOWN = "Nylon Pay services seem to be down"
+
         /** Category to reason. Category stays as the deprecated alias field. */
         val CATEGORY_TO_REASON = mapOf(
             "auth" to "AUTH",
@@ -245,4 +255,83 @@ class NylonPayException(
  */
 data class CollectSms(
     val message: String,
+)
+
+/**
+ * Lifecycle events emitted by [PaymentInstance].
+ */
+enum class PaymentEvent(val wireName: String) {
+    PROCESSING("processing"),
+    SUCCESS("success"),
+    FAILED("failed"),
+    CANCELLED("cancelled"),
+    ERROR("error"),
+}
+
+/**
+ * Event payload passed to every [PaymentInstance] handler.
+ */
+data class EventData(
+    val event: PaymentEvent,
+    val reference: String,
+    val transaction: TransactionStatus? = null,
+    val error: String? = null,
+    val reason: String? = null,
+    val category: String? = null,
+    val code: String? = null,
+    val retryable: Boolean? = null,
+    val timestamp: String,
+)
+
+typealias PaymentEventHandler = (EventData) -> Unit
+
+typealias SdkErrorHandler = (NylonPayException) -> Unit
+
+/**
+ * Outcome passed to `after*` lifecycle hooks.
+ */
+data class HookResult(
+    val reference: String,
+    val status: String? = null,
+    val error: NylonPayException? = null,
+) {
+    val isOk: Boolean get() = error == null
+}
+
+/**
+ * Input passed to `after*` hooks: `wire` carries the final normalized payload
+ * that was sent, and `raw` carries the untouched original payload.
+ */
+data class AfterHookInput<T>(
+    val wire: T,
+    val raw: T,
+)
+
+/**
+ * Wrapper applied to every lifecycle hook so exceptions in merchant code never
+ * crash a payment flow and are never silently swallowed.
+ */
+data class SdkHook<Fn>(
+    val fn: Fn,
+    val onError: (Throwable) -> Unit,
+    val enabled: Boolean = true,
+)
+
+/**
+ * Lifecycle hooks registered at client construction.
+ */
+data class SdkHooks(
+    val beforeCollect: SdkHook<(Map<String, Any>) -> Map<String, Any>?>? = null,
+    val afterCollect: SdkHook<(HookResult, AfterHookInput<Map<String, Any>>) -> Unit>? = null,
+    val beforePayout: SdkHook<(Map<String, Any>) -> Map<String, Any>?>? = null,
+    val afterPayout: SdkHook<(HookResult, AfterHookInput<Map<String, Any>>) -> Unit>? = null,
+)
+
+/**
+ * Raw HTTP response returned by a pluggable transport (used internally and in tests).
+ */
+internal data class RawHttpResponse(
+    val statusCode: Int,
+    val body: String,
+    val headers: Map<String, String> = emptyMap(),
 )
