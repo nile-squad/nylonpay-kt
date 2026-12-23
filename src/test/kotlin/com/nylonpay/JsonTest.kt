@@ -1,4 +1,4 @@
-package com.carthigan.nylonpay
+package com.nylonpay
 
 import kotlin.test.Test
 import kotlin.test.assertEquals

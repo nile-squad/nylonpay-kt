@@ -1,13 +1,14 @@
 ---
 name: nylonpay-kt
-description: Use when integrating Nylon Pay into a server-side Kotlin or Java JVM app, collecting payments, sending payouts, checking transaction status, verifying phone numbers, creating hosted invoices, or verifying webhook signatures via the com.github.nile-squad:nylonpay-kt SDK.
+description: Use when integrating Nylon Pay into a server-side Kotlin or Java JVM app, collecting payments, sending payouts, checking transaction status, verifying phone numbers, creating hosted invoices, or verifying webhook signatures via the com.nylonpay:nylonpay-sdk SDK.
 ---
 
 # Nylon Pay Kotlin & Java SDK
 
 Server-side SDK for Nylon Pay on JVM 11+. Zero third-party runtime
-dependencies. Published via JitPack as `com.github.nile-squad:nylonpay-kt`
-(package `com.carthigan.nylonpay`).
+dependencies. Published on Maven Central as `com.nylonpay:nylonpay-sdk`
+(package `com.nylonpay`). Legacy `v1.1.0` remains on JitPack as
+`com.github.nile-squad:nylonpay-kt:v1.1.0` (package `com.carthigan.nylonpay`).
 
 Integration flows (language-agnostic):
 [Nylon Pay integration skill](https://docs.nylonpay.com/docs/skills).
@@ -17,7 +18,7 @@ Hub: [nylonpay-overview](https://github.com/nile-squad/nylonpay-overview).
 ## Setup
 
 ```kotlin
-import com.carthigan.nylonpay.NylonPayClient
+import com.nylonpay.NylonPayClient
 
 val client = NylonPayClient.create(
     apiKey = System.getenv("NYLONPAY_API_KEY"),       // must start with "npk_"
@@ -64,8 +65,8 @@ val client = NylonPayClient.create(
 ## Event-driven flow
 
 ```kotlin
-import com.carthigan.nylonpay.CollectSms
-import com.carthigan.nylonpay.PaymentEvent
+import com.nylonpay.CollectSms
+import com.nylonpay.PaymentEvent
 
 val payment = client.collectPaymentAsync(
     amount = 10000,

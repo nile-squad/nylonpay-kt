@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased] (2.0.0)
+
+### Breaking
+
+- Renamed Kotlin/Java package from `com.carthigan.nylonpay` to `com.nylonpay`
+  for the Maven Central release (`com.nylonpay:nylonpay-sdk`).
+- Converted `PaymentEventHandler` and `SdkErrorHandler` from Kotlin function
+  typealiases to SAM `fun interface` types so Java callers can pass clean void
+  lambdas without returning `Unit.INSTANCE`.
+
+### Added
+
+- Configured Maven Central publishing (`com.nylonpay:nylonpay-sdk`) via
+  `com.vanniktech.maven.publish` (`0.34.0`) with automatic release and
+  conditional in-memory GPG signing, while preserving JitPack builds when
+  `-Pgroup=com.github.nile-squad` is passed.
+- Added automated `publish-maven-central` job to `.github/workflows/release.yml`
+  (runs on GitHub Releases when secrets are configured, or via manual dispatch).
+- Added `@JvmOverloads` and `@JvmStatic` annotations across public constructors,
+  client methods, and companion helpers, plus `JavaInteropTest.java` and Java
+  Quick Start documentation.
+
 ## [1.1.0] - 2026-12-23
 
 ### Fixed

@@ -1,4 +1,4 @@
-package com.carthigan.nylonpay
+package com.nylonpay
 
 import java.time.Instant
 import kotlin.test.Test

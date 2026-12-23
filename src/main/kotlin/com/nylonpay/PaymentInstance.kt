@@ -1,4 +1,4 @@
-package com.carthigan.nylonpay
+package com.nylonpay
 
 import java.security.SecureRandom
 import java.time.Duration
@@ -379,7 +379,7 @@ class PaymentInstance internal constructor(
     }
 
     private fun invokeSafe(handler: PaymentEventHandler, data: EventData) {
-        runCatching { handler(data) }
+        runCatching { handler.handle(data) }
     }
 
     companion object {

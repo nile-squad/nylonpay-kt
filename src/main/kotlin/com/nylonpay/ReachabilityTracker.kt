@@ -1,4 +1,4 @@
-package com.carthigan.nylonpay
+package com.nylonpay
 
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException

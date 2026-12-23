@@ -1,4 +1,4 @@
-package com.carthigan.nylonpay
+package com.nylonpay
 
 import java.net.ConnectException
 import java.net.UnknownHostException

@@ -1,4 +1,4 @@
-package com.carthigan.nylonpay
+package com.nylonpay
 
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -11,7 +11,7 @@ import java.time.format.DateTimeParseException
  * @param webhookSecret Your webhook signing secret (from Nylon dashboard)
  * @param maxTimestampAgeSeconds Maximum age of webhook timestamp in seconds (default: 300 = 5 min)
  */
-class NylonPayWebhookVerifier(
+class NylonPayWebhookVerifier @JvmOverloads constructor(
     private val webhookSecret: String,
     private val maxTimestampAgeSeconds: Long = 300L,
 ) {

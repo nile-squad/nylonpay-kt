@@ -1,4 +1,4 @@
-package com.carthigan.nylonpay
+package com.nylonpay
 
 /**
  * Response from a collect payment request.
@@ -43,7 +43,7 @@ data class BankDetails(
 /**
  * Payout destination account details.
  */
-data class Destination(
+data class Destination @JvmOverloads constructor(
     val accountHolderName: String,
     val accountNumber: String,
     val bankName: String? = null,
@@ -198,7 +198,7 @@ data class VerificationResult(
  * @param explicitReason Optional ALL-CAPS reason override (e.g. NETWORK vs SERVICES_DOWN)
  * @param cause Underlying exception if applicable
  */
-class NylonPayException(
+class NylonPayException @JvmOverloads constructor(
     message: String,
     val category: String? = null,
     val retryable: Boolean = false,
@@ -283,9 +283,19 @@ data class EventData(
     val timestamp: String,
 )
 
-typealias PaymentEventHandler = (EventData) -> Unit
+/**
+ * SAM handler invoked for [PaymentInstance] lifecycle events.
+ */
+fun interface PaymentEventHandler {
+    fun handle(event: EventData)
+}
 
-typealias SdkErrorHandler = (NylonPayException) -> Unit
+/**
+ * SAM handler invoked once per final operation error.
+ */
+fun interface SdkErrorHandler {
+    fun onError(error: NylonPayException)
+}
 
 /**
  * Outcome passed to `after*` lifecycle hooks.
@@ -311,7 +321,7 @@ data class AfterHookInput<T>(
  * Wrapper applied to every lifecycle hook so exceptions in merchant code never
  * crash a payment flow and are never silently swallowed.
  */
-data class SdkHook<Fn>(
+data class SdkHook<Fn> @JvmOverloads constructor(
     val fn: Fn,
     val onError: (Throwable) -> Unit,
     val enabled: Boolean = true,
@@ -320,7 +330,7 @@ data class SdkHook<Fn>(
 /**
  * Lifecycle hooks registered at client construction.
  */
-data class SdkHooks(
+data class SdkHooks @JvmOverloads constructor(
     val beforeCollect: SdkHook<(Map<String, Any>) -> Map<String, Any>?>? = null,
     val afterCollect: SdkHook<(HookResult, AfterHookInput<Map<String, Any>>) -> Unit>? = null,
     val beforePayout: SdkHook<(Map<String, Any>) -> Map<String, Any>?>? = null,

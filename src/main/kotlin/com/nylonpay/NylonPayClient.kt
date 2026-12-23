@@ -1,4 +1,4 @@
-package com.carthigan.nylonpay
+package com.nylonpay
 
 import java.io.ByteArrayOutputStream
 import java.net.URI
@@ -73,6 +73,7 @@ class NylonPayClient @JvmOverloads constructor(
      *
      * @return [PaymentResponse] with status, reference ID, and API message
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun collectPayment(
         amount: Number,
@@ -126,6 +127,7 @@ class NylonPayClient @JvmOverloads constructor(
      * Throws [IllegalArgumentException] synchronously on invalid input.
      * Server-side initiation errors are emitted as [PaymentEvent.ERROR] on the returned instance.
      */
+    @JvmOverloads
     @Throws(IllegalArgumentException::class)
     fun collectPaymentAsync(
         amount: Number,
@@ -167,6 +169,7 @@ class NylonPayClient @JvmOverloads constructor(
      *
      * @return [TransactionStatus] with the final resolved transaction state
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun collectPaymentAndResolve(
         amount: Number,
@@ -235,6 +238,7 @@ class NylonPayClient @JvmOverloads constructor(
      * @param id Transaction ID (optional if reference provided)
      * @return [TransactionStatus] with complete details
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun getTransaction(reference: String? = null, id: String? = null): TransactionStatus {
         require(!reference.isNullOrBlank() || !id.isNullOrBlank()) { "Transaction reference or id is required" }
@@ -305,6 +309,7 @@ class NylonPayClient @JvmOverloads constructor(
     /**
      * Initiate a payout (withdrawal / disbursement) to mobile money or bank account.
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun makePayout(
         amount: Number,
@@ -352,6 +357,7 @@ class NylonPayClient @JvmOverloads constructor(
      * Initiate a payout and return an event-driven [PaymentInstance]
      * that polls in the background until terminal state (Spec PaymentInstance contract).
      */
+    @JvmOverloads
     @Throws(IllegalArgumentException::class)
     fun makePayoutAsync(
         amount: Number,
@@ -388,6 +394,7 @@ class NylonPayClient @JvmOverloads constructor(
      * Initiate a payout and block until terminal state ("successful", "failed", "cancelled").
      * Non-terminal review holds ("on_hold") continue polling until final resolution.
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun makePayoutAndResolve(
         amount: Number,
@@ -430,6 +437,7 @@ class NylonPayClient @JvmOverloads constructor(
     /**
      * Create a hosted payment invoice link. Requires Level 2 verification and live keys.
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun createInvoice(
         amount: Number,
@@ -514,6 +522,7 @@ class NylonPayClient @JvmOverloads constructor(
     /**
      * List transactions with optional tag, status, type, date, and pagination filters.
      */
+    @JvmOverloads
     @Throws(NylonPayException::class, IllegalArgumentException::class)
     fun listTransactions(
         tags: List<String>? = null,
@@ -1081,7 +1090,7 @@ class NylonPayClient @JvmOverloads constructor(
 
     private fun reportError(ex: NylonPayException) {
         val handler = onError ?: return
-        runCatching { handler(ex) }
+        runCatching { handler.onError(ex) }
     }
 
     private fun fail(ex: NylonPayException): Nothing {
@@ -1469,6 +1478,7 @@ class NylonPayClient @JvmOverloads constructor(
             instances.clear()
         }
 
+        @JvmStatic
         fun validateCurrency(currency: String) {
             if (currency.isNotBlank()) {
                 require(currency.uppercase() in SUPPORTED_CURRENCIES) {
@@ -1477,6 +1487,7 @@ class NylonPayClient @JvmOverloads constructor(
             }
         }
 
+        @JvmStatic
         fun validateTestOutcome(testOutcome: String?) {
             if (testOutcome != null) {
                 require(testOutcome in SANDBOX_TEST_OUTCOMES) {
@@ -1485,6 +1496,7 @@ class NylonPayClient @JvmOverloads constructor(
             }
         }
 
+        @JvmStatic
         fun validateSandboxPrompt(prompt: String?) {
             if (prompt != null) {
                 require(prompt in SANDBOX_PROMPTS) {
@@ -1496,6 +1508,7 @@ class NylonPayClient @JvmOverloads constructor(
         /**
          * Generate HMAC-SHA256 signature for request signing.
          */
+        @JvmStatic
         fun createSignature(
             fingerprint: String,
             nonce: String,
@@ -1509,6 +1522,7 @@ class NylonPayClient @JvmOverloads constructor(
         /**
          * Generate post-quantum-aligned HMAC-SHA-512 (v2, 128 lowercase hex) signature for request signing.
          */
+        @JvmStatic
         fun createSignatureV2(
             fingerprint: String,
             nonce: String,
@@ -1538,6 +1552,7 @@ class NylonPayClient @JvmOverloads constructor(
         /**
          * Generate webhook verification signature (HMAC-SHA256 over raw body bytes).
          */
+        @JvmStatic
         fun createWebhookSignature(rawBody: ByteArray, secret: String): String {
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
@@ -1547,6 +1562,7 @@ class NylonPayClient @JvmOverloads constructor(
         /**
          * Generate v2 webhook verification signature (HMAC-SHA-512 over raw body bytes).
          */
+        @JvmStatic
         fun createWebhookSignatureV2(rawBody: ByteArray, secret: String): String {
             val mac = Mac.getInstance("HmacSHA512")
             mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA512"))
@@ -1558,6 +1574,7 @@ class NylonPayClient @JvmOverloads constructor(
          * HMAC-SHA-512 (v2) and 64-char lowercase hex HMAC-SHA-256 (v1) with
          * constant-time comparison (Spec Invariant 28, S16).
          */
+        @JvmStatic
         fun verifyResponseSignature(data: Any, signature: String, secret: String): Boolean {
             val algorithm = when {
                 CANONICAL_HEX_128.matches(signature) -> "HmacSHA512"
@@ -1593,6 +1610,8 @@ class NylonPayClient @JvmOverloads constructor(
          * and a bare 9-digit number takes it too (Republic of Congo locals keep
          * their leading 0: `061234567` with XAF becomes `242061234567`).
          */
+        @JvmStatic
+        @JvmOverloads
         fun normalizePhone(phone: String, currency: String = "UGX"): String {
             var normalized = phone.replace(Regex("\\s+"), "").removePrefix("+")
             val dial = DIAL_BY_CURRENCY[currency.uppercase()] ?: "256"

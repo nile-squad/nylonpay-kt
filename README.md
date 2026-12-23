@@ -38,7 +38,29 @@ dependencies on JVM 11+.
 
 ## Installation
 
-### Gradle (Kotlin DSL)
+### Maven Central (2.0.0+, recommended)
+
+#### Gradle (Kotlin DSL)
+
+```kotlin
+dependencies {
+    implementation("com.nylonpay:nylonpay-sdk:2.0.0")
+}
+```
+
+#### Maven (`pom.xml`)
+
+```xml
+<dependency>
+    <groupId>com.nylonpay</groupId>
+    <artifactId>nylonpay-sdk</artifactId>
+    <version>2.0.0</version>
+</dependency>
+```
+
+### JitPack (legacy / v1.1.0)
+
+Version `v1.1.0` remains available via JitPack under package `com.carthigan.nylonpay`:
 
 ```kotlin
 repositories {
@@ -51,29 +73,12 @@ dependencies {
 }
 ```
 
-### Maven (`pom.xml`)
-
-```xml
-<repositories>
-    <repository>
-        <id>jitpack.io</id>
-        <url>https://jitpack.io</url>
-    </repository>
-</repositories>
-
-<dependency>
-    <groupId>com.github.nile-squad</groupId>
-    <artifactId>nylonpay-kt</artifactId>
-    <version>v1.1.0</version>
-</dependency>
-```
-
 ## Quick Start (Kotlin)
 
 ```kotlin
-import com.carthigan.nylonpay.CollectSms
-import com.carthigan.nylonpay.NylonPayClient
-import com.carthigan.nylonpay.PaymentEvent
+import com.nylonpay.CollectSms
+import com.nylonpay.NylonPayClient
+import com.nylonpay.PaymentEvent
 
 val client = NylonPayClient.create(
     apiKey = System.getenv("NYLONPAY_API_KEY"),       // npk_...
@@ -131,10 +136,43 @@ val invoice = client.createInvoice(
 println("Payment link: ${invoice.paymentLink}")
 ```
 
+## Quick Start (Java)
+
+```java
+import com.nylonpay.NylonPayClient;
+import com.nylonpay.NylonPayWebhookVerifier;
+import com.nylonpay.PaymentEvent;
+import com.nylonpay.PaymentInstance;
+import com.nylonpay.TransactionStatus;
+import com.nylonpay.VerificationResult;
+
+NylonPayClient client = NylonPayClient.create(
+    System.getenv("NYLONPAY_API_KEY"),    // npk_...
+    System.getenv("NYLONPAY_API_SECRET")  // nps_...
+);
+
+// 1. Collect and block until terminal state
+TransactionStatus tx = client.collectPaymentAndResolve(5000, "0700000000");
+System.out.println("Final status: " + tx.getStatus());
+
+// 2. Event-driven collection with clean Java void lambdas
+PaymentInstance payment = client.collectPaymentAsync(5000, "0700000000");
+payment.on(PaymentEvent.SUCCESS, event ->
+    System.out.println("Paid: " + event.getReference())
+);
+payment.waitForCompletion();
+
+// 3. Verify incoming webhooks using your webhook secret
+NylonPayWebhookVerifier verifier = new NylonPayWebhookVerifier(
+    System.getenv("NYLONPAY_WEBHOOK_SECRET")
+);
+VerificationResult result = verifier.verify(rawBodyBytes, signatureHeader);
+```
+
 ## Webhook Verification
 
 ```kotlin
-import com.carthigan.nylonpay.NylonPayWebhookVerifier
+import com.nylonpay.NylonPayWebhookVerifier
 
 val verifier = NylonPayWebhookVerifier(
     webhookSecret = System.getenv("NYLONPAY_WEBHOOK_SECRET"), // NOT apiSecret

@@ -6,8 +6,19 @@ on:
   pull_request:
     branches: [ main ]
   release:
-    types: [published]
+    types: [ published ]
   workflow_dispatch:
+    inputs:
+      publish_maven_central:
+        description: Publish artifacts to Maven Central
+        type: boolean
+        required: false
+        default: false
+      version:
+        description: Optional semver override (for example 2.0.0)
+        type: string
+        required: false
+        default: ''
 
 jobs:
   build:
@@ -32,8 +43,70 @@ jobs:
       - name: Build JARs
         run: ./gradlew build
 
+      - name: Verify Maven Central Local Publication
+        run: ./gradlew publishToMavenLocal
+
+      - name: Verify JitPack Local Publication
+        run: ./gradlew publishToMavenLocal -Pgroup=com.github.nile-squad -Pversion=v2.0.0
+
       - name: Upload JAR Artifact
         uses: actions/upload-artifact@v4
         with:
           name: nylonpay-kt-jars
           path: build/libs/*.jar
+
+  publish-maven-central:
+    needs: build
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_maven_central == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Publish to Maven Central
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_IN_MEMORY_KEY: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
+          SIGNING_IN_MEMORY_KEY_PASSWORD: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          missing=""
+          [ -z "$MAVEN_CENTRAL_USERNAME" ] && missing="$missing MAVEN_CENTRAL_USERNAME"
+          [ -z "$MAVEN_CENTRAL_PASSWORD" ] && missing="$missing MAVEN_CENTRAL_PASSWORD"
+          [ -z "$SIGNING_IN_MEMORY_KEY" ] && missing="$missing SIGNING_IN_MEMORY_KEY"
+          if [ -n "$missing" ]; then
+            echo "Missing Maven Central secrets:$missing"
+            if [ "$EVENT_NAME" = "release" ]; then
+              echo "Skipping Maven Central upload until secrets are configured."
+              exit 0
+            fi
+            exit 1
+          fi
+
+          RAW_VERSION="${TAG_NAME:-$INPUT_VERSION}"
+          RELEASE_VERSION="${RAW_VERSION#v}"
+          if [ -z "$RELEASE_VERSION" ]; then
+            RELEASE_VERSION="2.0.0"
+          fi
+
+          export ORG_GRADLE_PROJECT_mavenCentralUsername="$MAVEN_CENTRAL_USERNAME"
+          export ORG_GRADLE_PROJECT_mavenCentralPassword="$MAVEN_CENTRAL_PASSWORD"
+          export ORG_GRADLE_PROJECT_signingInMemoryKey="$SIGNING_IN_MEMORY_KEY"
+          if [ -n "$SIGNING_IN_MEMORY_KEY_PASSWORD" ]; then
+            export ORG_GRADLE_PROJECT_signingInMemoryKeyPassword="$SIGNING_IN_MEMORY_KEY_PASSWORD"
+          fi
+
+          ./gradlew publishToMavenCentral -Pversion="${RELEASE_VERSION}" --no-configuration-cache
